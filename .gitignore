@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build output
+dist/
+dist-ssr/
+
+# Local & video/audio large artifacts
+deliverables/
+explainer-film/
+preview-shots/
+tools/
+.gemlatch/
+.mcp-trash/
+*.mp4
+*.m4a
+*.wav
+*.webm
+*.log
+.abyssmask-url.txt
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+*.local
+.vscode/*
+!.vscode/extensions.json

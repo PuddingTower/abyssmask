@@ -1,0 +1,969 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Eye,
+  EyeOff,
+  FastForward,
+  Footprints,
+  Moon,
+  Pause,
+  Play,
+  SlidersHorizontal,
+  Sparkles,
+  SunMedium,
+  Waves
+} from 'lucide-react';
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_LAYER_MIX,
+  DEFAULT_PEQ_BANDS,
+  DEFAULT_ROOM_PROPS,
+  POD_SCENE_IDS,
+  SCENE_CATALOG,
+  normalizeSceneId,
+  type AudioRuntimeState,
+  type DisplayMode,
+  type ExportProgress,
+  type HardwareProfile,
+  type LayerMix,
+  type NatureMix,
+  type NatureTrackId,
+  type PeqBand,
+  type RoomPropsState,
+  type SceneId,
+  type SleepScheduleConfig,
+  type SoundPreset
+} from './types';
+import { AudioEngine } from './audio/AudioEngine';
+import {
+  evaluateTimelineAt,
+  formatClockTime,
+  formatDurationMs,
+  resolveNightTimeline
+} from './audio/curveMath';
+import { NATURE_TRACKS } from './audio/natureCatalog';
+import { exportNightAudio } from './audio/offlineExporter';
+import { SleepVisualEngine } from './visuals/SleepVisualEngine';
+import type { RoomSwitchKey } from './visuals/pod3d/PodMaterialsAndGI';
+import { TimelineCurve } from './components/TimelineCurve';
+import { SpectrumHud } from './components/SpectrumHud';
+import { IpadPreflightDrawer } from './components/IpadPreflightDrawer';
+import { OledBlackoutOverlay } from './components/OledBlackoutOverlay';
+
+const STORAGE_KEY = 'abyssmask_v3_state';
+const LEGACY_STORAGE_KEY = 'abyssmask_v1_state';
+const VALID_NATURE_IDS = new Set<string>(NATURE_TRACKS.map((t) => t.id));
+const HUD_IDLE_HIDE_MS = 5000;
+
+interface PersistedState {
+  config?: Partial<SleepScheduleConfig>;
+  hardwareProfile?: HardwareProfile;
+  layerMix?: Partial<LayerMix>;
+  natureMix?: Record<string, number>;
+  peqBands?: PeqBand[];
+  roomProps?: Partial<RoomPropsState>;
+}
+
+function sanitizeNatureMix(raw?: Record<string, number>): NatureMix {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: NatureMix = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (VALID_NATURE_IDS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0.005) {
+      out[k as NatureTrackId] = Math.min(1, Math.max(0, v));
+    }
+  }
+  return out;
+}
+
+function loadPersisted(): PersistedState {
+  try {
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as PersistedState;
+  } catch {
+    return {};
+  }
+}
+
+function makeInitialPreviewStart(sleepTime: string): number {
+  const parts = (sleepTime || '23:00').split(':');
+  const h = Number.parseInt(parts[0] ?? '23', 10);
+  const m = Number.parseInt(parts[1] ?? '0', 10);
+  const d = new Date();
+  d.setHours(Number.isFinite(h) ? h : 23, Number.isFinite(m) ? m : 0, 0, 0);
+  return d.getTime();
+}
+
+function formatSwitchToast(next: RoomPropsState, key: RoomSwitchKey): string {
+  switch (key) {
+    case 'lamp':
+      return next.lampLevel <= 0.02
+        ? '床头暖灯 已关闭'
+        : `床头暖灯 ${Math.round(next.lampLevel * 100)}%`;
+    case 'curtain':
+      return next.curtainClose >= 0.05
+        ? `遮光帘 ${Math.round(next.curtainClose * 100)}% · 窗外高频已隔音柔化`
+        : '遮光帘 全开 · 窗外声景直通';
+    case 'weather': {
+      const tier =
+        next.weatherIntensity >= 0.85
+          ? '浓烈'
+          : next.weatherIntensity >= 0.45
+            ? '标准'
+            : '微澜';
+      return `窗外天气 ${tier}`;
+    }
+    case 'clock':
+      return next.clockMode === 'off'
+        ? '床头微钟 已熄灭'
+        : next.clockMode === 'countdown'
+          ? '床头微钟 唤醒倒计时'
+          : '床头微钟 当前时间';
+  }
+}
+
+const INITIAL_AUDIO_STATE: AudioRuntimeState = {
+  isPlaying: false,
+  usingFallback: false,
+  contextState: 'suspended',
+  sampleRate: 48000,
+  timeWarpActive: false,
+  warpProgress01: 0,
+  timeline: null,
+  resolvedTimeline: null,
+  clockDriftSec: 0,
+  lowBandEnergy: 0.14,
+  midBandEnergy: 0.1,
+  peakDb: -75,
+  keepAlive: {
+    audioSession: 'unknown',
+    wakeLock: 'released',
+    mediaSession: false,
+    charging: null,
+    batteryLevel: null
+  },
+  customStemName: null,
+  sweepActive: false,
+  sweepFreqHz: 63,
+  lastError: null,
+  curtainOcclusion: 0
+};
+
+const INITIAL_EXPORT_PROGRESS: ExportProgress = {
+  active: false,
+  stage: '',
+  percent: 0,
+  backend: 'idle'
+};
+
+export default function App() {
+  const persisted = useMemo(() => loadPersisted(), []);
+
+  const [config, setConfig] = useState<SleepScheduleConfig>(() => {
+    const merged: SleepScheduleConfig = {
+      ...DEFAULT_CONFIG,
+      ...(persisted.config ?? {})
+    };
+    return {
+      ...merged,
+      sleepScene: normalizeSceneId(merged.sleepScene),
+      shieldScene: normalizeSceneId(merged.shieldScene)
+    };
+  });
+  const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile>(
+    persisted.hardwareProfile ?? 'ipad-speakers'
+  );
+  const [layerMix, setLayerMix] = useState<LayerMix>({
+    ...DEFAULT_LAYER_MIX,
+    ...(persisted.layerMix ?? {})
+  });
+  const [natureMix, setNatureMix] = useState<NatureMix>(() =>
+    sanitizeNatureMix(persisted.natureMix)
+  );
+  const [peqBands, setPeqBands] = useState<PeqBand[]>(
+    Array.isArray(persisted.peqBands) && persisted.peqBands.length === 3
+      ? persisted.peqBands
+      : DEFAULT_PEQ_BANDS
+  );
+  const [roomProps, setRoomProps] = useState<RoomPropsState>(() => ({
+    ...DEFAULT_ROOM_PROPS,
+    ...(persisted.roomProps ?? {})
+  }));
+
+  const [displayMode, setDisplayMode] = useState<DisplayMode>('vivid');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'nature' | 'tuning'>('nature');
+  const [sceneEditSlot, setSceneEditSlot] = useState<'sleep' | 'shield'>('sleep');
+  const [previewScene, setPreviewScene] = useState<SceneId>(() =>
+    normalizeSceneId(persisted.config?.sleepScene ?? DEFAULT_CONFIG.sleepScene)
+  );
+  const [hasWebGL2, setHasWebGL2] = useState(true);
+  const [audioState, setAudioState] = useState<AudioRuntimeState>(INITIAL_AUDIO_STATE);
+  const [exportProgress, setExportProgress] = useState<ExportProgress>(INITIAL_EXPORT_PROGRESS);
+  const [nowClockMs, setNowClockMs] = useState(() => Date.now());
+  const [footstepHint, setFootstepHint] = useState(false);
+  const [hudImmersive, setHudImmersive] = useState(false);
+  const [hudPinned, setHudPinned] = useState(false);
+  const [roomToast, setRoomToast] = useState<string | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const visualRef = useRef<SleepVisualEngine | null>(null);
+  const audioRef = useRef<AudioEngine | null>(null);
+  const pulseTimerRef = useRef<number[]>([]);
+  const toastTimerRef = useRef<number | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
+  const impulseStartRef = useRef<number>(0);
+
+  const showToast = useCallback((msg: string) => {
+    setRoomToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setRoomToast(null);
+      toastTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const canAutoHideHud =
+    displayMode !== 'blackout' &&
+    !drawerOpen &&
+    !hudPinned &&
+    !audioState.sweepActive &&
+    !exportProgress.active;
+
+  const resetHudIdleTimer = useCallback(() => {
+    setHudImmersive(false);
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    if (!canAutoHideHud) return;
+    idleTimerRef.current = window.setTimeout(() => {
+      setHudImmersive(true);
+      idleTimerRef.current = null;
+    }, HUD_IDLE_HIDE_MS);
+  }, [canAutoHideHud]);
+
+  // Arm/disarm 5s immersive auto-hide timer whenever pinning/drawer/modal state changes
+  useEffect(() => {
+    if (!canAutoHideHud) {
+      setHudImmersive(false);
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+      return;
+    }
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setHudImmersive(true);
+      idleTimerRef.current = null;
+    }, HUD_IDLE_HIDE_MS);
+    return () => {
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+    };
+  }, [canAutoHideHud]);
+
+  // Persist user preferences locally (zero backend)
+  useEffect(() => {
+    try {
+      const payload: PersistedState = {
+        config,
+        hardwareProfile,
+        layerMix,
+        natureMix,
+        peqBands,
+        roomProps
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota errors in private browsing
+    }
+  }, [config, hardwareProfile, layerMix, natureMix, peqBands, roomProps]);
+
+  // Minute-aligned wall clock refresh (zero 1Hz React tree reconciliation overhead)
+  useEffect(() => {
+    let intervalId: number | null = null;
+    const msUntilNextMinute = 60_000 - (Date.now() % 60_000) + 50;
+    const timeoutId = window.setTimeout(() => {
+      setNowClockMs(Date.now());
+      intervalId = window.setInterval(() => setNowClockMs(Date.now()), 60_000);
+    }, msUntilNextMinute);
+    return () => {
+      window.clearTimeout(timeoutId);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, []);
+
+  // Initialize Three.js WebGL2 3D Sleep Pod Engine
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new SleepVisualEngine(canvas, {
+      scene: previewScene,
+      secondaryScene: config.shieldScene,
+      morphMix: 0,
+      dimming: 1.0,
+      fpsCap: 60,
+      loopDurationSec: 30,
+      roomProps: roomProps,
+      onRoomPropsChange: (nextProps, changedKey) => {
+        setRoomProps(nextProps);
+        if (changedKey === 'curtain') {
+          audioRef.current?.setOcclusion(nextProps.curtainClose);
+        } else if (changedKey === 'weather') {
+          audioRef.current?.setWeatherIntensity(nextProps.weatherIntensity);
+        }
+        showToast(formatSwitchToast(nextProps, changedKey));
+      },
+      onBlankCanvasTap: () => {
+        if (idleTimerRef.current !== null) {
+          window.clearTimeout(idleTimerRef.current);
+          idleTimerRef.current = null;
+        }
+        setHudImmersive((prev) => !prev);
+      },
+      onInteraction: () => {
+        // Keep current HUD state untouched when orbiting or toggling 3D switches
+      }
+    });
+    visualRef.current = engine;
+    const log = engine.getCompilerLog();
+    setHasWebGL2(log.hasWebGL2 && log.ok);
+
+    return () => {
+      engine.dispose();
+      visualRef.current = null;
+    };
+  }, []);
+
+  // When waking HUD via blank tap, re-arm 5s idle timer
+  useEffect(() => {
+    if (!hudImmersive && canAutoHideHud) {
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+      }
+      idleTimerRef.current = window.setTimeout(() => {
+        setHudImmersive(true);
+        idleTimerRef.current = null;
+      }, HUD_IDLE_HIDE_MS);
+    }
+  }, [hudImmersive, canAutoHideHud]);
+
+  // Initialize 3A Pure-Code Audio Engine
+  useEffect(() => {
+    const engine = new AudioEngine({
+      onStateChange: (next) => setAudioState(next)
+    });
+    engine.setOcclusion(roomProps.curtainClose);
+    engine.setWeatherIntensity(roomProps.weatherIntensity);
+    audioRef.current = engine;
+    return () => {
+      pulseTimerRef.current.forEach((t) => window.clearTimeout(t));
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      engine.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Preview timeline when stopped so the curve is always alive & editable
+  const staticResolved = useMemo(() => {
+    return resolveNightTimeline(makeInitialPreviewStart(config.sleepTime), config);
+  }, [config]);
+
+  const staticEval = useMemo(() => {
+    return evaluateTimelineAt(staticResolved.startMs, staticResolved, config);
+  }, [staticResolved, config]);
+
+  const activeResolved = audioState.resolvedTimeline ?? staticResolved;
+  const activeEval = audioState.timeline ?? staticEval;
+
+  const clockDisplay =
+    audioState.timeWarpActive && audioState.timeline
+      ? formatClockTime(audioState.timeline.wallMs)
+      : formatClockTime(nowClockMs);
+
+  // Sync visual engine with display mode, stage, morph and energy (single source of truth!)
+  useEffect(() => {
+    const visual = visualRef.current;
+    if (!visual) return;
+
+    const dimming = displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 0.06 : 1.0;
+    const fpsCap = displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 15 : 60;
+    const stage = audioState.isPlaying && audioState.timeline ? audioState.timeline.stage : 'idle';
+
+    // Always follow sleepScene -> shieldScene across ALL playing stages (fixes GemLatch Visual MAJOR-1!)
+    if (audioState.isPlaying && audioState.timeline) {
+      visual.setState({
+        scene: config.sleepScene,
+        secondaryScene: config.shieldScene,
+        morphMix: audioState.timeline.morphMix,
+        dimming,
+        fpsCap,
+        lowEnergy: audioState.lowBandEnergy,
+        midEnergy: audioState.midBandEnergy,
+        stage
+      });
+    } else {
+      visual.setState({
+        scene: previewScene,
+        secondaryScene: previewScene,
+        morphMix: 0,
+        dimming,
+        fpsCap,
+        lowEnergy: 0.14,
+        midEnergy: 0.1,
+        stage
+      });
+    }
+  }, [
+    displayMode,
+    previewScene,
+    config.sleepScene,
+    config.shieldScene,
+    audioState.isPlaying,
+    audioState.timeline,
+    audioState.lowBandEnergy,
+    audioState.midBandEnergy
+  ]);
+
+  // Sync diegetic 1900K bedside micro-clock & stage label into 3D pods
+  useEffect(() => {
+    const stageTag = audioState.isPlaying ? activeEval.stageLabel : '待命护盾';
+    const nextClock =
+      roomProps.clockMode === 'countdown' && audioState.isPlaying
+        ? formatDurationMs(activeEval.remainingMs)
+        : clockDisplay;
+    visualRef.current?.setRoomProps({
+      clockText: nextClock,
+      stageTag
+    });
+  }, [clockDisplay, roomProps.clockMode, audioState.isPlaying, activeEval.stageLabel, activeEval.remainingMs]);
+
+  const handleConfigChange = useCallback((patch: Partial<SleepScheduleConfig>) => {
+    setConfig((prev) => {
+      const next = { ...prev, ...patch };
+      audioRef.current?.updateConfig(next);
+      return next;
+    });
+  }, []);
+
+  const handleHardwareChange = useCallback((profile: HardwareProfile) => {
+    setHardwareProfile(profile);
+    audioRef.current?.setHardwareProfile(profile);
+  }, []);
+
+  const handleLayerMixChange = useCallback((patch: Partial<LayerMix>) => {
+    setLayerMix((prev) => {
+      const next = { ...prev, ...patch };
+      audioRef.current?.setLayerMix(next);
+      return next;
+    });
+  }, []);
+
+  const handleNatureTrackChange = useCallback(
+    async (id: NatureTrackId, value: number) => {
+      setNatureMix((prev) => {
+        const next: NatureMix = { ...prev, [id]: value };
+        if (value <= 0.005) delete next[id];
+        audioRef.current?.setNatureMix(next);
+        return next;
+      });
+      if (value > 0.01 && !audioState.isPlaying && audioRef.current) {
+        audioRef.current.setOcclusion(roomProps.curtainClose);
+        await audioRef.current.start(config, hardwareProfile, layerMix, peqBands);
+      }
+    },
+    [audioState.isPlaying, config, hardwareProfile, layerMix, peqBands, roomProps.curtainClose]
+  );
+
+  const handleApplyPreset = useCallback(
+    async (preset: SoundPreset) => {
+      const sleepPod = normalizeSceneId(preset.sleepScene);
+      const shieldPod = normalizeSceneId(preset.shieldScene);
+      const nextConfig: SleepScheduleConfig = {
+        ...config,
+        sleepScene: sleepPod,
+        shieldScene: shieldPod
+      };
+      setConfig(nextConfig);
+      setPreviewScene(sleepPod);
+      setNatureMix(preset.natureMix);
+      audioRef.current?.updateConfig(nextConfig);
+      audioRef.current?.setNatureMix(preset.natureMix);
+      audioRef.current?.setOcclusion(roomProps.curtainClose);
+      if (!audioState.isPlaying && audioRef.current) {
+        await audioRef.current.start(nextConfig, hardwareProfile, layerMix, peqBands);
+      }
+    },
+    [audioState.isPlaying, config, hardwareProfile, layerMix, peqBands, roomProps.curtainClose]
+  );
+
+  const handleClearNature = useCallback(() => {
+    setNatureMix({});
+    audioRef.current?.setNatureMix({});
+  }, []);
+
+  const handlePeqBandsChange = useCallback((bands: PeqBand[]) => {
+    setPeqBands(bands);
+    audioRef.current?.setPeqBands(bands);
+  }, []);
+
+  const handleTogglePlay = useCallback(async () => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    if (audioState.isPlaying) {
+      await engine.stop();
+    } else {
+      engine.setNatureMix(natureMix);
+      engine.setOcclusion(roomProps.curtainClose);
+      await engine.start(config, hardwareProfile, layerMix, peqBands);
+    }
+  }, [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]);
+
+  const handleToggleWarp = useCallback(async () => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    if (!audioState.isPlaying) {
+      engine.setNatureMix(natureMix);
+      engine.setOcclusion(roomProps.curtainClose);
+      await engine.start(config, hardwareProfile, layerMix, peqBands);
+      engine.setTimeWarp(true, 30);
+    } else {
+      engine.setTimeWarp(!audioState.timeWarpActive, 30);
+    }
+  }, [audioState.isPlaying, audioState.timeWarpActive, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]);
+
+  const handleScrub = useCallback(
+    async (p01: number) => {
+      const engine = audioRef.current;
+      if (!engine) return;
+      if (!audioState.isPlaying) {
+        engine.setNatureMix(natureMix);
+        engine.setOcclusion(roomProps.curtainClose);
+        await engine.start(config, hardwareProfile, layerMix, peqBands);
+        engine.setTimeWarp(true, 30);
+      }
+      engine.scrubTo(p01);
+    },
+    [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]
+  );
+
+  // Deterministic footstep impulse (fixes GemLatch Visual MINOR-2: zero competing rAF loops!)
+  const emitFootstepPulse = useCallback(() => {
+    impulseStartRef.current = performance.now() / 1000;
+    visualRef.current?.setState({
+      footstepPulse: 1.0,
+      footstepImpulseSec: impulseStartRef.current
+    });
+  }, []);
+
+  const handleFootstepDemo = useCallback(async () => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    if (!audioState.isPlaying) {
+      engine.setNatureMix(natureMix);
+      engine.setOcclusion(roomProps.curtainClose);
+      await engine.start(config, hardwareProfile, layerMix, peqBands);
+    }
+    engine.triggerFootstepDemo();
+    setFootstepHint(true);
+    pulseTimerRef.current.forEach((t) => window.clearTimeout(t));
+    emitFootstepPulse();
+    pulseTimerRef.current = [
+      window.setTimeout(emitFootstepPulse, 520),
+      window.setTimeout(emitFootstepPulse, 1040),
+      window.setTimeout(() => {
+        visualRef.current?.setState({ footstepPulse: 0 });
+        setFootstepHint(false);
+      }, 2100)
+    ];
+  }, [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose, emitFootstepPulse]);
+
+  const handleSceneChip = useCallback(
+    (sceneId: SceneId) => {
+      const podId = normalizeSceneId(sceneId);
+      setPreviewScene(podId);
+      if (sceneEditSlot === 'sleep') {
+        handleConfigChange({ sleepScene: podId });
+      } else {
+        handleConfigChange({ shieldScene: podId });
+      }
+    },
+    [sceneEditSlot, handleConfigChange]
+  );
+
+  const handleImportStem = useCallback(async (file: File) => {
+    try {
+      await audioRef.current?.importCustomStem(file);
+    } catch (err) {
+      setAudioState((prev) => ({
+        ...prev,
+        lastError: err instanceof Error ? err.message : '音轨解码失败'
+      }));
+    }
+  }, []);
+
+  const handleExport = useCallback(
+    async (durationSec: number) => {
+      await exportNightAudio({
+        durationSec,
+        config,
+        hardwareProfile,
+        layerMix,
+        peqBands,
+        natureMix,
+        curtainClose: roomProps.curtainClose,
+        weatherIntensity: roomProps.weatherIntensity,
+        anchorMode: 'sleepTime',
+        onProgress: (p) => setExportProgress(p)
+      });
+    },
+    [config, hardwareProfile, layerMix, peqBands, natureMix, roomProps.curtainClose, roomProps.weatherIntensity]
+  );
+
+  const getFrequencyData = useCallback((target: Uint8Array) => {
+    return audioRef.current?.getFrequencyData(target) ?? false;
+  }, []);
+
+  const slopeOk = activeEval.peakSlopeDbPerMin <= 0.5;
+  const activeNatureCount = Object.values(natureMix).filter((v) => (v ?? 0) > 0.01).length;
+
+  return (
+    <div className="app-shell">
+      {hasWebGL2 ? (
+        <canvas ref={canvasRef} className="visual-canvas" />
+      ) : (
+        <div className="visual-fallback" />
+      )}
+      <div
+        className={`hud-scrim ${displayMode === 'dim' ? 'dimmed' : ''} ${hudImmersive ? 'immersive' : ''}`}
+      />
+
+      {roomToast && (
+        <div className="room-toast" role="status" aria-live="polite">
+          {roomToast}
+        </div>
+      )}
+
+      {audioState.lastError && (
+        <div className="error-toast" role="alert">
+          {audioState.lastError}
+        </div>
+      )}
+
+      <div
+        className={`hud-root ${displayMode === 'dim' ? 'mode-dim' : ''} ${hudImmersive ? 'immersive' : ''}`}
+      >
+        {/* Top bar */}
+        <header
+          className="top-bar hud-interactive"
+          onPointerDown={resetHudIdleTimer}
+          onPointerMove={(e) => { if (e.buttons > 0) resetHudIdleTimer(); }}
+        >
+          <div className="brand-group">
+            <span className={`brand-dot ${audioState.isPlaying ? '' : 'idle'}`} />
+            <div className="brand-title">
+              静界 <span>AbyssMask</span>
+            </div>
+            <div className="stage-pill">
+              <strong>{audioState.isPlaying ? activeEval.stageLabel : '待命 · 四阶段护盾就绪'}</strong>
+              <span>
+                {hardwareProfile === 'ipad-speakers'
+                  ? 'iPad M5 扬声器'
+                  : hardwareProfile === 'desktop-speakers'
+                    ? '有源音箱'
+                    : '耳机 HRTF'}
+              </span>
+            </div>
+          </div>
+
+          <div className="top-actions">
+            <button
+              type="button"
+              className={`pill-btn ${activeNatureCount > 0 ? 'teal-active' : ''}`}
+              onClick={() => {
+                setDrawerTab('nature');
+                setDrawerOpen(true);
+              }}
+              title="100% 纯代码实时演算 9 路持续物理声景与 6 套 VRChat 睡眠舱预设"
+            >
+              <Waves size={16} />
+              物理声景{activeNatureCount > 0 ? ` (${activeNatureCount})` : ''}
+            </button>
+
+            <button
+              type="button"
+              className={`pill-btn ${footstepHint ? 'active' : ''}`}
+              onClick={handleFootstepDemo}
+              title="播放 3 声 58–78Hz 混凝土重步模拟，直测当前声景信噪比掩蔽效果"
+            >
+              <Footprints size={16} />
+              {footstepHint ? '模拟楼上重步中…' : '模拟楼上脚步声'}
+            </button>
+
+            <button
+              type="button"
+              className={`pill-btn ${hudPinned ? 'teal-active' : ''}`}
+              onClick={() => {
+                setHudPinned((p) => {
+                  const next = !p;
+                  if (next) setHudImmersive(false);
+                  return next;
+                });
+              }}
+              title={hudPinned ? '取消常显后 5 秒自动隐身沉浸' : '固定显示面板（关闭 5 秒自动隐身）'}
+            >
+              {hudPinned ? <Eye size={16} /> : <EyeOff size={16} />}
+              {hudPinned ? '常显面板' : '5s 隐身'}
+            </button>
+
+            <button
+              type="button"
+              className={`pill-btn ${displayMode === 'dim' ? 'teal-active' : ''}`}
+              onClick={() => setDisplayMode((m) => (m === 'dim' ? 'vivid' : 'dim'))}
+              title="切换极暗护眼低帧率模式"
+            >
+              {displayMode === 'dim' ? <SunMedium size={16} /> : <Sparkles size={16} />}
+              {displayMode === 'dim' ? '退出极暗' : '极暗护眼'}
+            </button>
+
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => setDisplayMode('blackout')}
+              title="进入 Tandem OLED 0 nit 纯黑停绘省电模式（双击唤醒）"
+            >
+              <Moon size={16} />
+              OLED 熄屏
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setDrawerTab('tuning');
+                setDrawerOpen(true);
+              }}
+              aria-label="打开声学控制台与自检"
+            >
+              <SlidersHorizontal size={18} />
+            </button>
+          </div>
+        </header>
+
+        {/* Center tranquil clock */}
+        <section className="center-stage">
+          <div className="clock-readout">{clockDisplay}</div>
+          <div className="clock-sub">
+            {audioState.timeWarpActive
+              ? '30 秒整夜极速试听中 · 拖动下方曲线可跳转任意阶段'
+              : audioState.isPlaying
+                ? `距唤醒 ${formatDurationMs(activeEval.remainingMs)} · 轻点舱内灯具/窗帘/微钟交互`
+                : `楼上预计 ${config.morningNoiseTime} 活动 · 提前 ${Math.round(activeResolved.effectiveRampMin)} 分钟无感脱敏 · 5 秒无操作纯享 3D 舱`}
+          </div>
+          <div className="live-metrics-row">
+            <span className="metric-chip">
+              当前增益 {activeEval.targetDb >= 0 ? `+${activeEval.targetDb.toFixed(1)}` : activeEval.targetDb.toFixed(1)} dB
+            </span>
+            <span className={`metric-chip ${slopeOk ? 'safe' : 'warn'}`}>
+              峰值斜率 {activeEval.peakSlopeDbPerMin.toFixed(2)} dB/min · {slopeOk ? '无感脱敏' : '偏陡'}
+            </span>
+            <span className="metric-chip">
+              ISO226 压高频 {activeEval.highShelfDb.toFixed(1)} dB
+            </span>
+            <span className="metric-chip">
+              遮光隔音 {Math.round(roomProps.curtainClose * 100)}%
+            </span>
+          </div>
+        </section>
+
+        {/* Bottom dual instrument dock */}
+        <footer
+          className="dock hud-interactive"
+          onPointerDown={resetHudIdleTimer}
+          onPointerMove={(e) => { if (e.buttons > 0) resetHudIdleTimer(); }}
+          onInput={resetHudIdleTimer}
+        >
+          <div className="glass-card timeline-card">
+            <div className="card-head">
+              <div className="card-title">
+                四阶段脱敏曲线（五次 S 型）
+              </div>
+              <div className="timeline-meta">
+                <span>均值 {activeEval.avgSlopeDbPerMin.toFixed(2)} dB/min</span>
+                <span>LPF {Math.round(activeEval.newLpfHz)} Hz</span>
+                <button
+                  type="button"
+                  className={`mini-btn ${audioState.timeWarpActive ? 'active' : ''}`}
+                  style={{ flex: '0 0 auto', minHeight: 30, padding: '0 10px' }}
+                  onClick={handleToggleWarp}
+                >
+                  <FastForward size={13} />
+                  {audioState.timeWarpActive ? '退出 30s 试听' : '30s 极速试听'}
+                </button>
+              </div>
+            </div>
+
+            <TimelineCurve
+              config={config}
+              resolved={activeResolved}
+              evalState={activeEval}
+              timeWarpActive={audioState.timeWarpActive}
+              onScrub={handleScrub}
+            />
+
+            <div className="quick-times">
+              <label className="time-field">
+                入睡
+                <input
+                  type="time"
+                  value={config.sleepTime}
+                  onChange={(e) => handleConfigChange({ sleepTime: e.target.value })}
+                />
+              </label>
+              <label className="time-field">
+                楼上开吵
+                <input
+                  type="time"
+                  value={config.morningNoiseTime}
+                  onChange={(e) => handleConfigChange({ morningNoiseTime: e.target.value })}
+                />
+              </label>
+              <label className="time-field">
+                唤醒闹钟
+                <input
+                  type="time"
+                  value={config.alarmTime}
+                  onChange={(e) => handleConfigChange({ alarmTime: e.target.value })}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="glass-card control-card">
+            <div className="primary-row">
+              <button
+                type="button"
+                className={`play-btn ${audioState.isPlaying ? 'playing' : ''}`}
+                onClick={handleTogglePlay}
+              >
+                {audioState.isPlaying ? <Pause size={18} /> : <Play size={18} />}
+                {audioState.isPlaying ? '暂停静界护眠' : '开始静界护眠'}
+              </button>
+            </div>
+
+            <div className="slider-row">
+              <div className="slider-label">
+                <span>主输出音量（先定早间舒适响度）</span>
+                <code>{Math.round(config.masterVolume * 100)}%</code>
+              </div>
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.01}
+                value={config.masterVolume}
+                onChange={(e) => handleConfigChange({ masterVolume: Number(e.target.value) })}
+              />
+            </div>
+
+            <div>
+              <div className="mini-action-row" style={{ marginBottom: 6 }}>
+                <button
+                  type="button"
+                  className={`mini-btn ${sceneEditSlot === 'sleep' ? 'active' : ''}`}
+                  style={{ minHeight: 30 }}
+                  onClick={() => {
+                    setSceneEditSlot('sleep');
+                    setPreviewScene(normalizeSceneId(config.sleepScene));
+                  }}
+                >
+                  入睡舱：{SCENE_CATALOG[config.sleepScene].name}
+                </button>
+                <button
+                  type="button"
+                  className={`mini-btn ${sceneEditSlot === 'shield' ? 'active' : ''}`}
+                  style={{ minHeight: 30 }}
+                  onClick={() => {
+                    setSceneEditSlot('shield');
+                    setPreviewScene(normalizeSceneId(config.shieldScene));
+                  }}
+                >
+                  抗震舱：{SCENE_CATALOG[config.shieldScene].name}
+                </button>
+              </div>
+              <div className="scene-switcher">
+                {POD_SCENE_IDS.map((id) => {
+                  const meta = SCENE_CATALOG[id];
+                  const isActive =
+                    sceneEditSlot === 'sleep'
+                      ? normalizeSceneId(config.sleepScene) === id
+                      : normalizeSceneId(config.shieldScene) === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`scene-chip ${isActive ? (sceneEditSlot === 'shield' ? 'shield-active' : 'active') : ''}`}
+                      onClick={() => handleSceneChip(id)}
+                    >
+                      <span>{meta.name}</span>
+                      <small>{meta.tag}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <SpectrumHud
+              sampleRate={audioState.sampleRate}
+              isPlaying={audioState.isPlaying}
+              getFrequencyData={getFrequencyData}
+            />
+          </div>
+        </footer>
+      </div>
+
+      <IpadPreflightDrawer
+        open={drawerOpen}
+        initialTab={drawerTab}
+        onClose={() => setDrawerOpen(false)}
+        config={config}
+        hardwareProfile={hardwareProfile}
+        layerMix={layerMix}
+        natureMix={natureMix}
+        peqBands={peqBands}
+        audioState={audioState}
+        exportProgress={exportProgress}
+        onConfigChange={handleConfigChange}
+        onHardwareChange={handleHardwareChange}
+        onLayerMixChange={handleLayerMixChange}
+        onNatureTrackChange={handleNatureTrackChange}
+        onApplyPreset={handleApplyPreset}
+        onClearNature={handleClearNature}
+        onPeqBandsChange={handlePeqBandsChange}
+        onToggleSweep={(active) => audioRef.current?.toggleRoomSweep(active)}
+        onSweepFreqChange={(f) => audioRef.current?.setSweepFreq(f)}
+        onImportStem={handleImportStem}
+        onClearStem={() => audioRef.current?.clearCustomStem()}
+        onExport={handleExport}
+        onAlarmPreview={() => audioRef.current?.triggerAlarmPreview()}
+      />
+
+      <OledBlackoutOverlay
+        visible={displayMode === 'blackout'}
+        clockText={clockDisplay}
+        stageLabel={audioState.isPlaying ? activeEval.stageLabel : 'OLED 纯黑待命'}
+        onExit={() => setDisplayMode('vivid')}
+      />
+    </div>
+  );
+}

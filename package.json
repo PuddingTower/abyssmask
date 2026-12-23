@@ -1,0 +1,28 @@
+{
+  "name": "abyssmask-ipad-3a",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "AbyssMask · 静界 — 专为 iPad Pro M5 打造的四阶段动态脱敏抗脚步声 3A 声景与 WebGL2 PWA",
+  "scripts": {
+    "dev": "vite --configLoader native",
+    "build": "vite build --configLoader native",
+    "preview": "vite preview --configLoader native",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@types/three": "^0.188.0",
+    "lucide-react": "^0.468.0",
+    "mp4-muxer": "^5.1.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

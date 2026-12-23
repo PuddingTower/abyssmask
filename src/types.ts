@@ -1,0 +1,343 @@
+export type PodSceneId = 'abyss' | 'train' | 'space' | 'tent';
+
+export type SceneId = PodSceneId | 'rain' | 'cabin';
+
+export const POD_SCENE_IDS: PodSceneId[] = ['abyss', 'train', 'space', 'tent'];
+
+export function normalizeSceneId(id: SceneId): PodSceneId {
+  if (id === 'rain') return 'tent';
+  if (id === 'cabin') return 'space';
+  return id;
+}
+
+export type NatureTrackId =
+  | 'rain-tent'
+  | 'rain-window'
+  | 'rain-forest'
+  | 'campfire'
+  | 'blizzard-wind'
+  | 'sleeper-train'
+  | 'mountain-stream'
+  | 'distant-thunder'
+  | 'pine-chime';
+
+export type NatureMix = Partial<Record<NatureTrackId, number>>;
+
+export interface NatureTrackMeta {
+  id: NatureTrackId;
+  name: string;
+  subtitle: string;
+  group: 'rain' | 'pod' | 'nature';
+  physicsModel: string;
+  freqRange: string;
+  sleepSensitive: boolean;
+  realismScore: string;
+}
+
+export interface SoundPreset {
+  id: string;
+  name: string;
+  inspiration: string;
+  description: string;
+  sleepScene: SceneId;
+  shieldScene: SceneId;
+  natureMix: NatureMix;
+}
+
+export interface RoomPropsState {
+  lampLevel: number;        // 0..1 bedside 1950K lamp (default 0.45)
+  curtainClose: number;     // 0..1 curtain/shutter/zipper (default 0.0; drives audio occlusion!)
+  weatherIntensity: number; // 0..1 exterior weather intensity (default 0.65)
+  clockMode: 'wall' | 'countdown' | 'off';
+  clockText?: string;
+  stageTag?: string;
+}
+
+export const DEFAULT_ROOM_PROPS: RoomPropsState = {
+  lampLevel: 0.45,
+  curtainClose: 0.0,
+  weatherIntensity: 0.65,
+  clockMode: 'wall',
+  clockText: '23:00',
+  stageTag: 'S1 入睡'
+};
+
+export type HardwareProfile = 'ipad-speakers' | 'desktop-speakers' | 'headphones';
+
+export type SleepStage =
+  | 'idle'
+  | 'fall-asleep'
+  | 'deep-sleep'
+  | 'ramp'
+  | 'shield'
+  | 'alarm';
+
+export type DisplayMode = 'vivid' | 'dim' | 'blackout';
+
+export interface PeqBand {
+  id: string;
+  label: string;
+  freq: number;
+  gainDb: number;
+  q: number;
+  enabled: boolean;
+}
+
+export interface LayerMix {
+  /** Layer 1: <160 Hz steady mono anti-footstep sub bed (0..1.5) */
+  subBed: number;
+  /** Layer 2: Procedural physical scene + nature mix bed (0..1.5) */
+  organicBed: number;
+  /** Layer 3: Shifted-Poisson discrete micro-events / morning cognitive camouflage (0..1.5) */
+  microEvents: number;
+  /** Layer 4: Pure JS Householder FDN velvet-noise spatial diffusion (0..1) */
+  reverb: number;
+}
+
+export interface SleepScheduleConfig {
+  /** HH:MM bedtime hint for timeline preview & offline export anchor */
+  sleepTime: string;
+  /** Fall-asleep duration before dimming down to deep valley (minutes) */
+  fallAsleepMin: number;
+  /** Relative dB in Stage 1 (0 dB = calibrated shield target ceiling) */
+  fallAsleepDb: number;
+  /** Relative dB in Stage 2 deep-sleep valley */
+  deepDb: number;
+  /** Relative dB in Stage 3/4 morning anti-footstep shield */
+  shieldDb: number;
+  /** HH:MM when upstairs neighbor typically starts moving */
+  morningNoiseTime: string;
+  /** Manual ramp duration (minutes), ignored when autoRampDuration is true */
+  rampDurationMin: number;
+  /** Auto-compute ramp duration so peak slope stays gentle */
+  autoRampDuration: boolean;
+  /** HH:MM morning wake alarm */
+  alarmTime: string;
+  /** Enable gentle pentatonic wake chime */
+  alarmEnabled: boolean;
+  /** Scene played during fall-asleep & deep-sleep */
+  sleepScene: SceneId;
+  /** Scene morphed into during morning anti-footstep shield */
+  shieldScene: SceneId;
+  /** Periodic subtle 38-48 Hz pulse (post-curve -38 dBFS) to prevent ErP auto-standby */
+  antiErpPulse: boolean;
+  /** ISO 226 dynamic high-shelf attenuation during morning ramp */
+  isoCompensation: boolean;
+  /** Master UI gain (0..1) */
+  masterVolume: number;
+}
+
+export interface ResolvedTimeline {
+  startMs: number;
+  deepStartMs: number;
+  rampStartMs: number;
+  shieldStartMs: number;
+  alarmMs: number;
+  totalMs: number;
+  effectiveRampMin: number;
+  deltaDb: number;
+}
+
+export interface TimelineEval {
+  stage: SleepStage;
+  stageLabel: string;
+  /** Overall night progress (0..1) */
+  progress01: number;
+  /** Progress inside current stage (0..1) */
+  stageProgress01: number;
+  /** Target gain in dB relative to calibrated shield ceiling */
+  targetDb: number;
+  /** dB raised above deep valley (>= 0) */
+  deltaFromDeepDb: number;
+  /** Current instantaneous slope in dB/min */
+  currentSlopeDbPerMin: number;
+  /** Peak ramp slope in dB/min */
+  peakSlopeDbPerMin: number;
+  /** Average ramp slope in dB/min */
+  avgSlopeDbPerMin: number;
+  /** ISO 226 dynamic HighShelf @ 2500 Hz attenuation in dB (<= 0) */
+  highShelfDb: number;
+  /** Scene morph mix: 0 = sleepScene, 1 = shieldScene */
+  morphMix: number;
+  /** Incoming shield scene LPF cutoff Hz (90 -> 1800+) */
+  newLpfHz: number;
+  /** Outgoing sleep scene HPF cutoff Hz (40 -> 260) */
+  oldHpfHz: number;
+  /** Milliseconds remaining until alarm */
+  remainingMs: number;
+  /** Current evaluated wall timestamp (real or warped) */
+  wallMs: number;
+}
+
+export interface KeepAliveStatus {
+  audioSession: 'playback' | 'unsupported' | 'unknown';
+  wakeLock: 'active' | 'fallback-video' | 'released' | 'unsupported';
+  mediaSession: boolean;
+  charging: boolean | null;
+  batteryLevel: number | null;
+}
+
+export interface ExportProgress {
+  active: boolean;
+  stage: string;
+  percent: number;
+  backend: 'webcodecs-m4a' | 'wav-stream' | 'idle';
+  error?: string;
+  doneBytes?: number;
+  fileName?: string;
+}
+
+export interface AudioRuntimeState {
+  isPlaying: boolean;
+  usingFallback: boolean;
+  contextState: string;
+  sampleRate: number;
+  timeWarpActive: boolean;
+  warpProgress01: number;
+  timeline: TimelineEval | null;
+  resolvedTimeline: ResolvedTimeline | null;
+  clockDriftSec: number;
+  lowBandEnergy: number;
+  midBandEnergy: number;
+  peakDb: number;
+  keepAlive: KeepAliveStatus;
+  customStemName: string | null;
+  sweepActive: boolean;
+  sweepFreqHz: number;
+  lastError: string | null;
+  loadingNatureIds?: NatureTrackId[];
+  curtainOcclusion?: number;
+}
+
+export interface VisualControlState {
+  scene: SceneId;
+  secondaryScene: SceneId;
+  /** 0 = scene, 1 = secondaryScene */
+  morphMix: number;
+  /** 1.0 = full 3A preview, 0.06 = eye-safe dim, 0.0 = OLED pure black stop rAF */
+  dimming: number;
+  lowEnergy: number;
+  midEnergy: number;
+  stage: SleepStage;
+  /** 60 = interactive vivid, 30 = idle vivid, 15 = dim, 0 = stopped blackout */
+  fpsCap: number;
+  /** Subtle ripple pulse (0..1) triggered on footstep test */
+  footstepPulse: number;
+  loopDurationSec: number;
+  hasCustomBasePlate: boolean;
+  roomProps?: Partial<RoomPropsState>;
+  cameraYawDeg?: number;
+  cameraPitchDeg?: number;
+  footstepImpulseSec?: number;
+  captureMode?: boolean;
+}
+
+export interface SleepVisualCompilerLog {
+  ok: boolean;
+  errors: string[];
+  hasWebGL2: boolean;
+  renderer?: string;
+  podCount?: number;
+}
+
+export interface SleepVisualDebugBridge {
+  seekFrame: (frameIdx: number, fps?: number, loopDurationSec?: number) => void;
+  setSeekLock: (locked: boolean) => void;
+  resumeLive: () => void;
+  setFixedResolution: (width: number | null, height: number | null) => void;
+  setCameraPose: (yawDeg: number, pitchDeg: number) => void;
+  setState: (partial: Partial<VisualControlState>) => void;
+  setRoomProps: (partial: Partial<RoomPropsState>) => void;
+  getCompilerLog: () => SleepVisualCompilerLog;
+}
+
+export interface SceneMeta {
+  id: SceneId;
+  name: string;
+  subtitle: string;
+  tag: string;
+  accentHex: string;
+  targetHz: string;
+}
+
+export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
+  abyss: {
+    id: 'abyss',
+    name: '深海潜眠舱',
+    subtitle: '圆筒耐压观测舱 · 45–150 Hz 远洋暗涌与焦散',
+    tag: '重步专精',
+    accentHex: '#3E8E9B',
+    targetHz: '45–150 Hz'
+  },
+  train: {
+    id: 'train',
+    name: '雨夜软卧舱',
+    subtitle: '胡桃木单人包厢 · 25m 钢轨双响与斜雨掠光',
+    tag: '王牌催眠',
+    accentHex: '#C78A4E',
+    targetHz: '48–680 Hz'
+  },
+  space: {
+    id: 'space',
+    name: '轨道太空舱',
+    subtitle: '低轨穹顶睡眠茧 · 零嗡层流风道与地球弧光',
+    tag: '浅睡铁壁',
+    accentHex: '#6F8BA0',
+    targetHz: '52–1450 Hz'
+  },
+  tent: {
+    id: 'tent',
+    name: '深林雨夜帐篷',
+    subtitle: '双坡棉质帆布帐 · 鼓膜雨滴与余烬透光',
+    tag: '包裹庇护',
+    accentHex: '#6A8F6B',
+    targetHz: '95–1650 Hz'
+  },
+  rain: {
+    id: 'rain',
+    name: '深林雨夜帐篷',
+    subtitle: '旧版别名 → 映射至深林雨夜帐篷',
+    tag: '兼容别名',
+    accentHex: '#5D8AA8',
+    targetHz: '95–1650 Hz'
+  },
+  cabin: {
+    id: 'cabin',
+    name: '轨道太空舱',
+    subtitle: '旧版别名 → 映射至轨道太空舱',
+    tag: '兼容别名',
+    accentHex: '#7A8C99',
+    targetHz: '52–1450 Hz'
+  }
+};
+
+export const DEFAULT_CONFIG: SleepScheduleConfig = {
+  sleepTime: '23:00',
+  fallAsleepMin: 40,
+  fallAsleepDb: -6,
+  deepDb: -13,
+  shieldDb: 0,
+  morningNoiseTime: '06:15',
+  rampDurationMin: 45,
+  autoRampDuration: true,
+  alarmTime: '07:10',
+  alarmEnabled: true,
+  sleepScene: 'train',
+  shieldScene: 'abyss',
+  antiErpPulse: true,
+  isoCompensation: true,
+  masterVolume: 0.85
+};
+
+export const DEFAULT_LAYER_MIX: LayerMix = {
+  subBed: 1.0,
+  organicBed: 0.9,
+  microEvents: 0.65,
+  reverb: 0.22
+};
+
+export const DEFAULT_PEQ_BANDS: PeqBand[] = [
+  { id: 'room-1', label: '主驻波', freq: 63, gainDb: 0, q: 4.5, enabled: true },
+  { id: 'room-2', label: '次驻波', freq: 112, gainDb: 0, q: 4.0, enabled: true },
+  { id: 'room-3', label: '箱体浑浊', freq: 175, gainDb: 0, q: 3.0, enabled: true }
+];

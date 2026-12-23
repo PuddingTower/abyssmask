@@ -1,0 +1,19 @@
+{
+  "name": "静界 · AbyssMask",
+  "short_name": "静界",
+  "description": "四阶段动态脱敏抗晨间脚步声 3A 声景系统（iPad Pro M5 OLED 优化）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23040A0D'/%3E%3Ccircle cx='96' cy='96' r='62' fill='none' stroke='%233E8E9B' stroke-width='6' opacity='0.8'/%3E%3Ccircle cx='96' cy='96' r='36' fill='none' stroke='%23D98A3C' stroke-width='4' opacity='0.9'/%3E%3Cpath d='M42 126 C 68 126, 78 68, 126 68 L 150 68' fill='none' stroke='%23D98A3C' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
