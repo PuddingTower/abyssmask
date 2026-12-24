@@ -49,7 +49,8 @@ import { SpectrumHud } from './components/SpectrumHud';
 import { IpadPreflightDrawer } from './components/IpadPreflightDrawer';
 import { OledBlackoutOverlay } from './components/OledBlackoutOverlay';
 
-const STORAGE_KEY = 'abyssmask_v3_state';
+const STORAGE_KEY = 'abyssmask_v3_1_state';
+const PREV_STORAGE_KEY = 'abyssmask_v3_state';
 const LEGACY_STORAGE_KEY = 'abyssmask_v1_state';
 const VALID_NATURE_IDS = new Set<string>(NATURE_TRACKS.map((t) => t.id));
 const HUD_IDLE_HIDE_MS = 5000;
@@ -76,11 +77,24 @@ function sanitizeNatureMix(raw?: Record<string, number>): NatureMix {
 
 function loadPersisted(): PersistedState {
   try {
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ??
+    const currentRaw = window.localStorage.getItem(STORAGE_KEY);
+    if (currentRaw) {
+      return JSON.parse(currentRaw) as PersistedState;
+    }
+    const prevRaw =
+      window.localStorage.getItem(PREV_STORAGE_KEY) ??
       window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as PersistedState;
+    if (!prevRaw) return {};
+    const parsed = JSON.parse(prevRaw) as PersistedState;
+    // Migrate exact old quiet defaults to standard listening loudness while keeping user customizations.
+    if (parsed.config && typeof parsed.config === 'object') {
+      const cfg = { ...parsed.config };
+      if (cfg.masterVolume === 0.85) cfg.masterVolume = 1.0;
+      if (cfg.fallAsleepDb === -6) cfg.fallAsleepDb = 0;
+      if (cfg.deepDb === -13) cfg.deepDb = -6;
+      parsed.config = cfg;
+    }
+    return parsed;
   } catch {
     return {};
   }

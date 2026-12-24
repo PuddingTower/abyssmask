@@ -314,8 +314,8 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
 export const DEFAULT_CONFIG: SleepScheduleConfig = {
   sleepTime: '23:00',
   fallAsleepMin: 40,
-  fallAsleepDb: -6,
-  deepDb: -13,
+  fallAsleepDb: 0,
+  deepDb: -6,
   shieldDb: 0,
   morningNoiseTime: '06:15',
   rampDurationMin: 45,
@@ -326,7 +326,7 @@ export const DEFAULT_CONFIG: SleepScheduleConfig = {
   shieldScene: 'abyss',
   antiErpPulse: true,
   isoCompensation: true,
-  masterVolume: 0.85
+  masterVolume: 1.0
 };
 
 export const DEFAULT_LAYER_MIX: LayerMix = {

@@ -59,6 +59,7 @@ const LIMITER_KNEE = 0.68;
 const LIMITER_SOFT_CAP = 0.882;
 const LIMITER_TP_CEILING = 0.886; // -1.05 dBTP (strictly <= -1.0 dBTP = 0.89125)
 const ANTI_ERP_AMP = 0.0126; // -38.0 dBFS post-curve keep-alive anchor (fixes MAJOR-5)
+const OUTPUT_BUS_MAKEUP_GAIN = 3.35; // +10.5 dB nominal bus makeup to standard -14..-16 dBFS listening level
 
 export const NATURE_TRACK_LIST: readonly NatureTrackId[] = [
   'rain-tent',
@@ -1167,7 +1168,8 @@ export class AbyssDspCore {
       this.macroWeather.subComplementGain *
       subBedMix;
 
-    this.telLayer1Sq += 0.0001 * (stabilized * stabilized - this.telLayer1Sq);
+    const telSub = stabilized * OUTPUT_BUS_MAKEUP_GAIN;
+    this.telLayer1Sq += 0.0001 * (telSub * telSub - this.telLayer1Sq);
     return stabilized;
   }
 
@@ -1462,7 +1464,7 @@ export class AbyssDspCore {
       }
 
       // 7. 4-Stage Quintic S-Curve Gain -> ISO 226 Dynamic HighShelf @ 2500 Hz
-      const cGain = this.curveGainSmoother.step();
+      const cGain = this.curveGainSmoother.step() * OUTPUT_BUS_MAKEUP_GAIN;
       mixL = this.isoShelfL.process(mixL * cGain);
       mixR = this.isoShelfR.process(mixR * cGain);
 
@@ -1498,8 +1500,8 @@ export class AbyssDspCore {
       }
 
       const masterVol = this.masterVolSmoother.step();
-      mixL = (mixL + this.alarmLR[0]) * masterVol * edgeEnv;
-      mixR = (mixR + this.alarmLR[1]) * masterVol * edgeEnv;
+      mixL = (mixL + this.alarmLR[0] * 1.85) * masterVol * edgeEnv;
+      mixR = (mixR + this.alarmLR[1] * 1.85) * masterVol * edgeEnv;
 
       // 9. Post-Curve Anti-ErP Sub-Audible Keep-Alive Pulse (~ -38 dBFS @ 41.5/44.5 Hz, fixes MAJOR-5!)
       // Placed AFTER curveGain so -13 ~ -24 dB deep-sleep valley never drops below EU ErP standby gate!

@@ -298,7 +298,7 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
             <input
               type="range"
               min={-24}
-              max={-4}
+              max={0}
               step={1}
               value={config.deepDb}
               onChange={(e) => onConfigChange({ deepDb: Number(e.target.value) })}
