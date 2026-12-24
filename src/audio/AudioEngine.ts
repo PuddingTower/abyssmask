@@ -5,6 +5,7 @@ import {
   DEFAULT_PEQ_BANDS,
   normalizeSceneId,
   SCENE_CATALOG,
+  type AuditionStage,
   type AudioRuntimeState,
   type HardwareProfile,
   type LayerMix,
@@ -20,6 +21,7 @@ import {
   dbToGain,
   evaluateTimelineAt,
   gainToDb,
+  getStageAuditionProgress01,
   resolveNightTimeline
 } from './curveMath';
 import {
@@ -126,6 +128,7 @@ export class AudioEngine {
   private alarmIsPreview = false;
   private alarmSnoozeUntilMs: number | null = null;
   private auditionScene: PodSceneId | null = null;
+  private auditionStage: AuditionStage | null = null;
 
   // UI telemetry timer (used ONLY during 30s time-warp for smooth curve scrub; overnight uses 1Hz Worklet heartbeat!)
   private uiTelemetryTimer: number | null = null;
@@ -175,6 +178,7 @@ export class AudioEngine {
     this.alarmRinging = false;
     this.alarmIsPreview = false;
     this.alarmSnoozeUntilMs = null;
+    this.auditionStage = null;
 
     // 2. Anchor night timeline & dual clocks
     this.sessionStartWallMs = Date.now();
@@ -235,6 +239,7 @@ export class AudioEngine {
     this.alarmIsPreview = false;
     this.alarmSnoozeUntilMs = null;
     this.auditionScene = null;
+    this.auditionStage = null;
     this.stopStandaloneAlarmPreview();
 
     if (this.ctx && this.sessionFadeNode && this.ctx.state === 'running') {
@@ -271,6 +276,18 @@ export class AudioEngine {
     this.config = { ...config };
     if (this.isPlaying) {
       this.resolvedTimeline = resolveNightTimeline(this.sessionStartWallMs, this.config);
+      if (this.auditionStage && this.resolvedTimeline) {
+        this.warpProgress01 = getStageAuditionProgress01(
+          this.auditionStage,
+          this.resolvedTimeline
+        );
+      }
+      if (this.timeWarpActive && this.resolvedTimeline) {
+        const evalMs =
+          this.resolvedTimeline.startMs +
+          this.warpProgress01 * this.resolvedTimeline.totalMs;
+        this.timelineEval = evaluateTimelineAt(evalMs, this.resolvedTimeline, this.config);
+      }
       this.postSnapshot(false);
     } else {
       this.refreshIdleTimeline();
@@ -357,6 +374,7 @@ export class AudioEngine {
   }
 
   public setTimeWarp(active: boolean, durationSec = 36): void {
+    this.auditionStage = null;
     this.timeWarpActive = active;
     this.warpAutoAdvance = active;
     this.warpDurationSec = Math.max(5, durationSec);
@@ -384,8 +402,52 @@ export class AudioEngine {
     return next;
   }
 
+  public holdAtStage(stage: AuditionStage | null): void {
+    if (stage === null) {
+      this.auditionStage = null;
+      this.timeWarpActive = false;
+      this.warpAutoAdvance = false;
+      if (this.ctx) {
+        this.clockAnchorWallMs = Date.now();
+        this.clockAnchorAudioSec = this.ctx.currentTime;
+      }
+      if (this.isPlaying) {
+        this.postSnapshot(false);
+        this.syncUiTelemetryLoop();
+      } else {
+        this.refreshIdleTimeline();
+      }
+      this.emitState();
+      return;
+    }
+
+    if (!this.resolvedTimeline) {
+      this.resolvedTimeline = resolveNightTimeline(
+        this.isPlaying ? this.sessionStartWallMs : computePreviewStartWallMs(this.config.sleepTime),
+        this.config
+      );
+    }
+
+    const p01 = getStageAuditionProgress01(stage, this.resolvedTimeline);
+    this.auditionStage = stage;
+    this.auditionScene = null;
+    this.timeWarpActive = true;
+    this.warpAutoAdvance = false;
+    this.warpProgress01 = p01;
+
+    const evalMs = this.resolvedTimeline.startMs + p01 * this.resolvedTimeline.totalMs;
+    this.timelineEval = evaluateTimelineAt(evalMs, this.resolvedTimeline, this.config);
+
+    if (this.isPlaying) {
+      this.postSnapshot(false);
+      this.syncUiTelemetryLoop();
+    }
+    this.emitState();
+  }
+
   public scrubTo(progress01: number): void {
     const clamped = clamp(progress01, 0, 1);
+    this.auditionStage = null;
     this.timeWarpActive = true;
     this.warpProgress01 = clamped;
     if (this.warpAutoAdvance) {
@@ -555,7 +617,9 @@ export class AudioEngine {
       contextState: this.ctx ? this.ctx.state : 'suspended',
       sampleRate: this.ctx ? this.ctx.sampleRate : 48000,
       timeWarpActive: this.timeWarpActive,
+      timeWarpAutoAdvance: this.warpAutoAdvance,
       warpProgress01: this.warpProgress01,
+      auditionStage: this.auditionStage,
       timeline: this.timelineEval,
       resolvedTimeline: this.resolvedTimeline,
       clockDriftSec: this.clockDriftSec,
@@ -1211,6 +1275,12 @@ export class AudioEngine {
   private refreshIdleTimeline(): void {
     const previewStart = computePreviewStartWallMs(this.config.sleepTime);
     this.resolvedTimeline = resolveNightTimeline(previewStart, this.config);
+    if (this.auditionStage && this.resolvedTimeline) {
+      this.warpProgress01 = getStageAuditionProgress01(
+        this.auditionStage,
+        this.resolvedTimeline
+      );
+    }
     const evalMs = this.timeWarpActive
       ? this.resolvedTimeline.startMs + this.warpProgress01 * this.resolvedTimeline.totalMs
       : previewStart;

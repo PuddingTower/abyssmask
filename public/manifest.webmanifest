@@ -1,7 +1,7 @@
 {
   "name": "静界 · AbyssMask",
   "short_name": "静界",
-  "description": "四阶段动态脱敏抗晨间脚步声 3A 声景系统（iPad Pro M5 OLED 优化）",
+  "description": "四阶段动态脱敏抗低频噪音与晨间唤醒声景系统（支持手机、平板与桌面离线使用）",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

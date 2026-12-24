@@ -364,56 +364,101 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
   // Analog Brass Pressure / Ocean Current Gauge with precision 1200m CanvasTexture dial (Weather Hotspot)
   const gaugeGroup = new THREE.Group();
   gaugeGroup.position.set(-0.54, 0.78, -0.74);
-  gaugeGroup.rotation.y = 0.74;
+  gaugeGroup.rotation.y = 0.56;
+
+  const gaugeHousing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.067, 0.070, 0.026, 48),
+    hullTiMat
+  );
+  gaugeHousing.rotation.x = Math.PI * 0.5;
+  gaugeHousing.position.z = -0.005;
 
   const gaugeBezel = new THREE.Mesh(
-    createCircularFlangeRing(0.068, 0.052, 0.024, 64, 0.004),
+    createCircularFlangeRing(0.068, 0.052, 0.024, 64, 0.006),
     brassMat
   );
+  gaugeBezel.position.z = 0.001;
+
   const dialCanvas = document.createElement('canvas');
-  dialCanvas.width = 256;
-  dialCanvas.height = 256;
+  dialCanvas.width = 512;
+  dialCanvas.height = 512;
   const dCtx = dialCanvas.getContext('2d');
   if (dCtx) {
     dCtx.fillStyle = '#071115';
-    dCtx.fillRect(0, 0, 256, 256);
-    dCtx.strokeStyle = 'rgba(72, 168, 178, 0.32)';
-    dCtx.lineWidth = 4;
+    dCtx.fillRect(0, 0, 512, 512);
+    dCtx.strokeStyle = 'rgba(72, 168, 178, 0.34)';
+    dCtx.lineWidth = 6;
     dCtx.beginPath();
-    dCtx.arc(128, 128, 110, 0, Math.PI * 2);
+    dCtx.arc(256, 256, 220, 0, Math.PI * 2);
     dCtx.stroke();
     for (let t = 0; t <= 16; t++) {
       const a = Math.PI * 0.75 + (t / 16) * Math.PI * 1.5;
       const major = t % 4 === 0;
-      const r0 = major ? 82 : 92;
-      const r1 = 104;
-      dCtx.strokeStyle = major ? 'rgba(235, 162, 86, 0.88)' : 'rgba(95, 170, 178, 0.45)';
-      dCtx.lineWidth = major ? 4 : 2;
+      const r0 = major ? 164 : 184;
+      const r1 = 208;
+      dCtx.strokeStyle = major ? 'rgba(235, 162, 86, 0.90)' : 'rgba(95, 170, 178, 0.48)';
+      dCtx.lineWidth = major ? 8 : 4;
       dCtx.beginPath();
-      dCtx.moveTo(128 + Math.cos(a) * r0, 128 + Math.sin(a) * r0);
-      dCtx.lineTo(128 + Math.cos(a) * r1, 128 + Math.sin(a) * r1);
+      dCtx.moveTo(256 + Math.cos(a) * r0, 256 + Math.sin(a) * r0);
+      dCtx.lineTo(256 + Math.cos(a) * r1, 256 + Math.sin(a) * r1);
       dCtx.stroke();
     }
-    dCtx.fillStyle = 'rgba(225, 162, 92, 0.82)';
-    dCtx.font = 'bold 24px ui-monospace, monospace';
+    dCtx.fillStyle = 'rgba(225, 162, 92, 0.86)';
+    dCtx.font = 'bold 48px ui-monospace, monospace';
     dCtx.textAlign = 'center';
-    dCtx.fillText('1200m', 128, 174);
-    dCtx.fillStyle = 'rgba(90, 175, 185, 0.65)';
-    dCtx.font = '16px ui-monospace, monospace';
-    dCtx.fillText('DEPTH', 128, 198);
+    dCtx.fillText('1200m', 256, 354);
+    dCtx.fillStyle = 'rgba(90, 175, 185, 0.72)';
+    dCtx.font = '32px ui-monospace, monospace';
+    dCtx.fillText('DEPTH', 256, 398);
   }
   const dialTex = new THREE.CanvasTexture(dialCanvas);
   dialTex.colorSpace = THREE.SRGBColorSpace;
   const gaugeFaceMat = new THREE.MeshBasicMaterial({ map: dialTex });
-  const gaugeFace = new THREE.Mesh(new THREE.CircleGeometry(0.053, 48), gaugeFaceMat);
-  gaugeFace.position.z = 0.005;
-  const gaugeNeedle = new THREE.Mesh(
-    createBeveledPanel(0.0045, 0.044, 0.004, 0.001, { bevelThickness: 0.001 }),
-    depthLedMat
+  const gaugeFace = new THREE.Mesh(new THREE.CircleGeometry(0.053, 64), gaugeFaceMat);
+  gaugeFace.position.set(0, 0, 0.004);
+
+  // True-center tapered watch/pressure-gauge needle mounted on pivot at (0, 0, 0.0085)
+  const needlePivot = new THREE.Group();
+  needlePivot.position.set(0, 0, 0.0085);
+  const needleShape = new THREE.Shape();
+  needleShape.moveTo(-0.0020, -0.010);
+  needleShape.lineTo(0.0020, -0.010);
+  needleShape.lineTo(0.0025, 0.0);
+  needleShape.lineTo(0.0007, 0.039);
+  needleShape.lineTo(-0.0007, 0.039);
+  needleShape.lineTo(-0.0025, 0.0);
+  needleShape.closePath();
+  const needleGeom = new THREE.ExtrudeGeometry(needleShape, {
+    depth: 0.0018,
+    bevelEnabled: true,
+    bevelThickness: 0.0004,
+    bevelSize: 0.00035,
+    bevelSegments: 2
+  });
+  needleGeom.translate(0, 0, -0.0009);
+  const needleMesh = new THREE.Mesh(needleGeom, depthLedMat);
+  needleMesh.position.set(0, 0, 0);
+  needlePivot.add(needleMesh);
+
+  const pivotCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0052, 0.0064, 0.0042, 24),
+    brassMat
   );
-  gaugeNeedle.position.set(0.008, 0.010, 0.009);
-  gaugeNeedle.rotation.z = -0.55;
-  gaugeGroup.add(gaugeBezel, gaugeFace, gaugeNeedle);
+  pivotCap.rotation.x = Math.PI * 0.5;
+  pivotCap.position.set(0, 0, 0.0102);
+
+  const gaugeGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x102228,
+    roughness: 0.08,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false
+  });
+  const gaugeGlass = new THREE.Mesh(new THREE.CircleGeometry(0.0535, 48), gaugeGlassMat);
+  gaugeGlass.position.set(0, 0, 0.0124);
+
+  gaugeGroup.add(gaugeHousing, gaugeBezel, gaugeFace, needlePivot, pivotCap, gaugeGlass);
   group.add(gaugeGroup);
 
   // Right-side brushed brass vertical hydraulic pressure pipes & warm micro-valve indicator
@@ -502,8 +547,10 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
       const knob = dimmerSwitch.getObjectByName('knobDial');
       if (knob) knob.rotation.z = (0.5 - lampLvl) * 2.4;
 
-      // Update gauge needle by weatherIntensity & depth LED breathing
-      gaugeNeedle.rotation.z = -0.95 + weather * 1.35 + 0.03 * Math.sin(theta * 2.0);
+      // Update gauge needle by weatherIntensity & depth LED breathing (clockwise: 0 -> bottom-left, 0.5 -> top, 1 -> bottom-right)
+      needlePivot.rotation.z =
+        THREE.MathUtils.lerp(Math.PI * 0.75, -Math.PI * 0.75, weather) +
+        0.02 * Math.sin(theta * 2.0);
       const ledPulse = 0.78 + 0.22 * Math.cos(theta);
       depthLedMat.color.setRGB(1.15 * ledPulse, 0.62 * ledPulse, 0.20 * ledPulse);
 
@@ -540,6 +587,7 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
       depthLedMat.dispose();
       dialTex.dispose();
       gaugeFaceMat.dispose();
+      gaugeGlassMat.dispose();
       disposePodObject3D(group);
     }
   };

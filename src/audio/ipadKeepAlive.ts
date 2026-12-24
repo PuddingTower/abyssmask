@@ -93,7 +93,7 @@ export class IPadKeepAlive {
         navigator.mediaSession.metadata = new MediaMetadata({
           title,
           artist,
-          album: 'AbyssMask · iPad Pro M5 声学护盾'
+          album: '静界 · AbyssMask 声学护盾'
         });
       }
       navigator.mediaSession.playbackState = this.active ? 'playing' : 'none';

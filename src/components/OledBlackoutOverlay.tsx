@@ -4,6 +4,7 @@ interface OledBlackoutOverlayProps {
   visible: boolean;
   clockText: string;
   stageLabel: string;
+  alarmLabel?: string;
   onExit: () => void;
 }
 
@@ -20,6 +21,7 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
   visible,
   clockText,
   stageLabel,
+  alarmLabel,
   onExit
 }) => {
   const [slot, setSlot] = useState(2);
@@ -82,7 +84,7 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
       onClick={handleSingleClick}
       onDoubleClick={onExit}
       role="button"
-      aria-label="OLED 纯黑熄屏模式，轻点微亮时钟，双击退出"
+      aria-label="纯黑熄屏模式，轻点微亮时钟，双击退出"
     >
       <div
         className={`oled-float ${deepBlack ? 'zero-nit' : ''}`}
@@ -94,7 +96,10 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
       >
         <span className={`oled-dot ${deepBlack ? 'zero-nit' : ''}`} />
         <span className="oled-time">{clockText}</span>
-        <span className="oled-hint">{stageLabel} · 轻点看时间 · 双击唤醒</span>
+        <span className="oled-hint">
+          {stageLabel}
+          {alarmLabel ? ` · ${alarmLabel}` : ''} · 轻点看时间 · 双击唤醒
+        </span>
       </div>
     </div>
   );

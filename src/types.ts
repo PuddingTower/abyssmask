@@ -70,6 +70,53 @@ export const DEFAULT_ROOM_PROPS: RoomPropsState = {
 
 export type HardwareProfile = 'ipad-speakers' | 'desktop-speakers' | 'headphones';
 
+export interface HardwareProfileMeta {
+  id: HardwareProfile;
+  shortLabel: string;
+  title: string;
+  badge: string;
+  spec: string;
+  description: string;
+}
+
+export const HARDWARE_PROFILE_LIST: HardwareProfileMeta[] = [
+  {
+    id: 'ipad-speakers',
+    shortLabel: '自带扬声器',
+    title: '手机 / 平板 / 电脑自带扬声器',
+    badge: '护机防破音',
+    spec: '78–235 Hz 护机高通 · 暖低频补偿',
+    description:
+      '专为手机、平板与笔记本内置小喇叭优化：启用 78 Hz 护机高通与 95–240 Hz 暖低频补偿，避免外放破音并关闭外放失真的双耳扩宽。若楼板重低音明显，建议搭配外接蓝牙或桌面音箱。'
+  },
+  {
+    id: 'desktop-speakers',
+    shortLabel: '外接音箱',
+    title: '外接 / 桌面 / 蓝牙音箱',
+    badge: '完整重低频',
+    spec: '42–155 Hz 抗震床 · 单声道低频',
+    description:
+      '开放 42–155 Hz 物理重低频抗震床，强制低频单声道化防房间反相抵消，并关闭双耳扩宽。建议先将设备系统音量设为 60%–70%，再用音箱旋钮定合适响度。'
+  },
+  {
+    id: 'headphones',
+    shortLabel: '耳机模式',
+    title: '入耳 / 头戴睡眠耳机',
+    badge: '双耳空间声场',
+    spec: '38–160 Hz 全频下潜 · 微双耳展宽',
+    description:
+      '启用柔和微双耳空间展宽（仅作用于离散微事件），低频完整下潜至 38 Hz。夜间长时间佩戴请控制适中音量并保持「熟睡降压」以保护听力。'
+  }
+];
+
+export const HARDWARE_PROFILE_MAP: Record<HardwareProfile, HardwareProfileMeta> = {
+  'ipad-speakers': HARDWARE_PROFILE_LIST[0],
+  'desktop-speakers': HARDWARE_PROFILE_LIST[1],
+  headphones: HARDWARE_PROFILE_LIST[2]
+};
+
+export type AuditionStage = 'fall-asleep' | 'deep-sleep' | 'shield';
+
 export type SleepStage =
   | 'idle'
   | 'fall-asleep'
@@ -199,7 +246,9 @@ export interface AudioRuntimeState {
   contextState: string;
   sampleRate: number;
   timeWarpActive: boolean;
+  timeWarpAutoAdvance: boolean;
   warpProgress01: number;
+  auditionStage: AuditionStage | null;
   timeline: TimelineEval | null;
   resolvedTimeline: ResolvedTimeline | null;
   clockDriftSec: number;

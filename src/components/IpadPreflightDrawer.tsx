@@ -2,24 +2,27 @@ import React, { useRef, useState } from 'react';
 import {
   Download,
   FileAudio,
+  HelpCircle,
   ShieldCheck,
   Sliders,
   Speaker,
   Trash2,
   X
 } from 'lucide-react';
-import type {
-  AudioRuntimeState,
-  ExportProgress,
-  HardwareProfile,
-  LayerMix,
-  NatureMix,
-  NatureTrackId,
-  PeqBand,
-  PodSceneId,
-  SleepScheduleConfig,
-  SoundPreset,
-  VisualRenderMode
+import {
+  HARDWARE_PROFILE_LIST,
+  HARDWARE_PROFILE_MAP,
+  type AudioRuntimeState,
+  type ExportProgress,
+  type HardwareProfile,
+  type LayerMix,
+  type NatureMix,
+  type NatureTrackId,
+  type PeqBand,
+  type PodSceneId,
+  type SleepScheduleConfig,
+  type SoundPreset,
+  type VisualRenderMode
 } from '../types';
 import { StandingWaveCalibrator } from './StandingWaveCalibrator';
 import { NatureSoundPanel } from './NatureSoundPanel';
@@ -50,6 +53,7 @@ interface IpadPreflightDrawerProps {
   onClearStem: () => void;
   onExport: (durationSec: number) => void;
   onAlarmPreview: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
@@ -77,7 +81,8 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
   onImportStem,
   onClearStem,
   onExport,
-  onAlarmPreview
+  onAlarmPreview,
+  onOpenOnboarding
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [tab, setTab] = useState<'nature' | 'tuning'>(initialTab);
@@ -100,7 +105,7 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
     >
       <aside className="drawer-panel" role="dialog" aria-label="声学控制台与纯代码物理声景混音台">
         <div className="drawer-header">
-          <h2>{tab === 'nature' ? '纯代码物理声景 & 预设' : '声学控制台 & iPad 自检'}</h2>
+          <h2>{tab === 'nature' ? '纯代码物理声景 & 预设' : '声学控制台 & 设备检测'}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭面板">
             <X size={18} />
           </button>
@@ -119,7 +124,7 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
             className={`drawer-tab ${tab === 'tuning' ? 'active' : ''}`}
             onClick={() => setTab('tuning')}
           >
-            四层混音 &amp; iPad 自检
+            声学调音 &amp; 设备检测
           </button>
         </div>
 
@@ -139,38 +144,25 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
         <div className="drawer-section">
           <h3>
             <Speaker size={15} />
-            播放硬件模式
+            输出设备声学适配
           </h3>
           <div className="segmented">
-            <button
-              type="button"
-              className={`seg-btn ${hardwareProfile === 'ipad-speakers' ? 'active' : ''}`}
-              onClick={() => onHardwareChange('ipad-speakers')}
-            >
-              iPad 扬声器
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${hardwareProfile === 'desktop-speakers' ? 'active' : ''}`}
-              onClick={() => onHardwareChange('desktop-speakers')}
-            >
-              桌面有源箱
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${hardwareProfile === 'headphones' ? 'active' : ''}`}
-              onClick={() => onHardwareChange('headphones')}
-            >
-              睡眠耳机
-            </button>
+            {HARDWARE_PROFILE_LIST.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`seg-btn ${hardwareProfile === p.id ? 'active' : ''}`}
+                onClick={() => onHardwareChange(p.id)}
+              >
+                <span style={{ display: 'block', fontWeight: 500 }}>{p.shortLabel}</span>
+                <small style={{ display: 'block', fontSize: 10, opacity: 0.72, marginTop: 2 }}>
+                  {p.badge}
+                </small>
+              </button>
+            ))}
           </div>
           <p className="section-note">
-            {hardwareProfile === 'ipad-speakers' &&
-              '已针对 iPad Pro M5 四扬声器启用 78 Hz 护机高通 + 95–240 Hz 暖低频增强，并禁用外放失真的 HRTF。提醒：平板喇叭物理上只能掩蔽轻中度摩擦与高段拍击，重度楼板咚咚声建议外接 USB-C 光纤/有源音箱。'}
-            {hardwareProfile === 'desktop-speakers' &&
-              '已开放 42–150 Hz 物理重低频抗震床，强制低频单声道化防房间反相抵消，并禁用 HRTF。请先将 iPad 音量设在 65%，再拧小音箱物理旋钮以防 ErP 半夜休眠。'}
-            {hardwareProfile === 'headphones' &&
-              '已启用 HRTF 微双耳空间展宽（仅作用于离散微事件），低频下潜至 38 Hz。'}
+            {HARDWARE_PROFILE_MAP[hardwareProfile].description}
           </p>
         </div>
 
@@ -299,16 +291,46 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
           </div>
           <div className="slider-row">
             <div className="slider-label">
+              <span>入睡音量 (S1)</span>
+              <code>{config.fallAsleepDb > 0 ? `+${config.fallAsleepDb}` : config.fallAsleepDb} dB</code>
+            </div>
+            <input
+              type="range"
+              className="teal"
+              min={-24}
+              max={3}
+              step={1}
+              value={config.fallAsleepDb}
+              onChange={(e) => onConfigChange({ fallAsleepDb: Number(e.target.value) })}
+            />
+          </div>
+          <div className="slider-row">
+            <div className="slider-label">
               <span>熟睡谷底相对衰减 (S2)</span>
-              <code>{config.deepDb} dB</code>
+              <code>{config.deepDb > 0 ? `+${config.deepDb}` : config.deepDb} dB</code>
+            </div>
+            <input
+              type="range"
+              className="teal"
+              min={-24}
+              max={3}
+              step={1}
+              value={config.deepDb}
+              onChange={(e) => onConfigChange({ deepDb: Number(e.target.value) })}
+            />
+          </div>
+          <div className="slider-row">
+            <div className="slider-label">
+              <span>抗震护盾音量 (S4)</span>
+              <code>{config.shieldDb > 0 ? `+${config.shieldDb}` : config.shieldDb} dB</code>
             </div>
             <input
               type="range"
               min={-24}
-              max={0}
+              max={3}
               step={1}
-              value={config.deepDb}
-              onChange={(e) => onConfigChange({ deepDb: Number(e.target.value) })}
+              value={config.shieldDb}
+              onChange={(e) => onConfigChange({ shieldDb: Number(e.target.value) })}
             />
           </div>
           <div className="toggle-row">
@@ -393,27 +415,27 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
           onSweepFreqChange={onSweepFreqChange}
         />
 
-        {/* iPad Pro M5 Preflight Checklist */}
+        {/* Sleep Environment Preflight Checklist */}
         <div className="drawer-section">
           <h3>
             <ShieldCheck size={15} />
-            iPad Pro M5 睡前 10 秒自检
+            睡前播放环境自检
           </h3>
           <div className="check-list">
             <div className="check-item">
-              <span>HTTPS / AudioWorklet 安全上下文</span>
+              <span>实时音频合成引擎 (AudioWorklet)</span>
               <span className={isHttps && !audioState.usingFallback ? 'badge-ok' : 'badge-warn'}>
-                {audioState.usingFallback ? 'FALLBACK 兼容模式' : isHttps ? 'READY' : 'HTTP'}
+                {audioState.usingFallback ? '兼容模式' : isHttps ? '高精度就绪' : '需 HTTPS 环境'}
               </span>
             </div>
             <div className="check-item">
-              <span>AudioSession (穿透静音开关)</span>
+              <span>系统媒体会话（后台防打断）</span>
               <span className={audioState.keepAlive.audioSession === 'playback' ? 'badge-ok' : 'badge-warn'}>
-                {audioState.keepAlive.audioSession}
+                {audioState.keepAlive.audioSession === 'playback' ? '已启用' : '系统自动管理'}
               </span>
             </div>
             <div className="check-item">
-              <span>Screen Wake Lock (OLED 常亮不睡)</span>
+              <span>屏幕常亮保活保护</span>
               <span
                 className={
                   audioState.keepAlive.wakeLock === 'active' || audioState.keepAlive.wakeLock === 'fallback-video'
@@ -421,13 +443,19 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
                     : 'badge-warn'
                 }
               >
-                {audioState.keepAlive.wakeLock}
+                {audioState.keepAlive.wakeLock === 'active'
+                  ? '常亮保护中'
+                  : audioState.keepAlive.wakeLock === 'fallback-video'
+                    ? '兼容保活中'
+                    : audioState.keepAlive.wakeLock === 'released'
+                      ? '播放后激活'
+                      : '未支持'}
               </span>
             </div>
             <div className="check-item">
               <span>当前渲染管线</span>
               <span className="badge-ok">
-                {visualMode === 'shader25d' ? '低功耗 2.5D Shader (20fps)' : '3D 交互舱 (懒加载 24fps)'}
+                {visualMode === 'shader25d' ? '低功耗 2.5D Shader (20fps)' : '3D 交互舱 (按需懒加载)'}
               </span>
             </div>
             <div className="check-item">
@@ -438,18 +466,18 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
             </div>
           </div>
           <p className="section-note">
-            M5 OLED 夜间最佳姿势：① 插电并开启「80% 充电上限」；② 点击顶部「OLED 熄屏」进入 0 nit 纯黑；③ 连按三下电源键开启「引导式访问」隐藏底部白条。
+            夜间整夜使用建议：① 连接电源适配器；② 点击顶部「纯黑熄屏」进入低耗护眼画面（或切换「低功耗模式」）；③ 保持此网页标签页开启以保证晨间闹钟准时响铃，手机/平板用户可「添加到主屏幕」作为独立应用离线运行。
           </p>
         </div>
 
-        {/* Checkbox styles rely on accent color */}
+        {/* Offline export */}
         <div className="drawer-section">
           <h3>
             <Download size={15} />
-            流式分块离线导出 (VLC / 图书锁屏播)
+            流式分块离线导出（锁屏离线播）
           </h3>
           <p className="section-note">
-            在 Web Worker 中按 10s 块流式渲染写入 OPFS（峰值内存 &lt;50 MB）；iPadOS 26 原生硬件编码 `.m4a`，100% 同源纯代码物理引擎并默认锚定设定入睡时刻（白天导出亦完整包含次日清晨 6 点爬坡护盾）。
+            在后台 Web Worker 中按 10s 块流式渲染写入本地缓存（峰值内存 &lt;50 MB）；支持 WebCodecs 浏览器自动编码 `.m4a`，其余环境自动回退 16-bit TPDF `.wav`。默认锚定设定入睡时刻（白天导出也完整包含清晨爬坡护盾）。
           </p>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -486,6 +514,21 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
             </div>
           )}
         </div>
+
+        {onOpenOnboarding && (
+          <button
+            type="button"
+            className="mini-btn"
+            style={{ width: '100%', flex: '0 0 auto' }}
+            onClick={() => {
+              onClose();
+              onOpenOnboarding();
+            }}
+          >
+            <HelpCircle size={14} />
+            重新查看使用引导
+          </button>
+        )}
           </>
         )}
       </aside>

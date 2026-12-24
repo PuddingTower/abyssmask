@@ -1,17 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BellOff,
   BellRing,
+  Check,
+  ChevronDown,
   Eye,
   EyeOff,
   FastForward,
   Footprints,
+  Headphones,
+  HelpCircle,
   Leaf,
   Moon,
   Pause,
   Play,
   SlidersHorizontal,
+  Smartphone,
+  Speaker,
   Sparkles,
   SunMedium,
+  Volume2,
   Waves
 } from 'lucide-react';
 import {
@@ -19,9 +27,12 @@ import {
   DEFAULT_LAYER_MIX,
   DEFAULT_PEQ_BANDS,
   DEFAULT_ROOM_PROPS,
+  HARDWARE_PROFILE_LIST,
+  HARDWARE_PROFILE_MAP,
   POD_SCENE_IDS,
   SCENE_CATALOG,
   normalizeSceneId,
+  type AuditionStage,
   type AudioRuntimeState,
   type DisplayMode,
   type ExportProgress,
@@ -54,12 +65,45 @@ import { SpectrumHud } from './components/SpectrumHud';
 import { IpadPreflightDrawer } from './components/IpadPreflightDrawer';
 import { OledBlackoutOverlay } from './components/OledBlackoutOverlay';
 import { WakeAlarmOverlay } from './components/WakeAlarmOverlay';
+import { OnboardingGuide } from './components/OnboardingGuide';
 
 const STORAGE_KEY = 'abyssmask_v4_state';
 const PREV_STORAGE_KEY = 'abyssmask_v3_1_state';
 const LEGACY_STORAGE_KEY = 'abyssmask_v3_state';
+const ONBOARDING_KEY = 'abyssmask_onboarding_v1_done';
 const VALID_NATURE_IDS = new Set<string>(NATURE_TRACKS.map((t) => t.id));
 const HUD_IDLE_HIDE_MS = 5000;
+
+const STAGE_VOL_META: ReadonlyArray<{
+  stage: AuditionStage;
+  label: string;
+  field: 'fallAsleepDb' | 'deepDb' | 'shieldDb';
+  isAmber: boolean;
+}> = [
+  { stage: 'fall-asleep', label: '入睡音量', field: 'fallAsleepDb', isAmber: false },
+  { stage: 'deep-sleep', label: '熟睡谷底', field: 'deepDb', isAmber: false },
+  { stage: 'shield', label: '抗震护盾', field: 'shieldDb', isAmber: true }
+];
+
+function fmtSignedDb(db: number): string {
+  const r = Math.round(db);
+  return `${r > 0 ? `+${r}` : r} dB`;
+}
+
+function renderOutputIcon(profile: HardwareProfile, size = 14) {
+  if (profile === 'ipad-speakers') return <Smartphone size={size} />;
+  if (profile === 'desktop-speakers') return <Speaker size={size} />;
+  return <Headphones size={size} />;
+}
+
+function readOnboardingDone(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(ONBOARDING_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
 
 interface ActiveVisualEngineHandle {
   setState: (partial: Partial<VisualControlState>) => void;
@@ -165,7 +209,9 @@ const INITIAL_AUDIO_STATE: AudioRuntimeState = {
   contextState: 'suspended',
   sampleRate: 48000,
   timeWarpActive: false,
+  timeWarpAutoAdvance: false,
   warpProgress01: 0,
+  auditionStage: null,
   timeline: null,
   resolvedTimeline: null,
   clockDriftSec: 0,
@@ -254,10 +300,13 @@ export default function App() {
   const [hudImmersive, setHudImmersive] = useState(false);
   const [hudPinned, setHudPinned] = useState(false);
   const [roomToast, setRoomToast] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => !readOnboardingDone());
+  const [outputMenuOpen, setOutputMenuOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const visualRef = useRef<ActiveVisualEngineHandle | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
+  const outputMenuRef = useRef<HTMLDivElement | null>(null);
   const pulseTimerRef = useRef<number[]>([]);
   const toastTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
@@ -280,7 +329,36 @@ export default function App() {
     !hudPinned &&
     !audioState.sweepActive &&
     !audioState.alarmRinging &&
-    !exportProgress.active;
+    !exportProgress.active &&
+    !onboardingOpen &&
+    !outputMenuOpen;
+
+  useEffect(() => {
+    if (!outputMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (outputMenuRef.current && !outputMenuRef.current.contains(e.target as Node)) {
+        setOutputMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOutputMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [outputMenuOpen]);
+
+  const handleCloseOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    try {
+      window.localStorage.setItem(ONBOARDING_KEY, '1');
+    } catch {
+      // Ignore storage quota errors in private browsing
+    }
+  }, []);
 
   const resetHudIdleTimer = useCallback(() => {
     setHudImmersive(false);
@@ -700,17 +778,21 @@ export default function App() {
     const engine = audioRef.current;
     if (!engine) return;
     engine.setAuditionScene(null);
+    const warpAutoRunning = audioState.timeWarpActive && audioState.timeWarpAutoAdvance;
     if (!audioState.isPlaying) {
       engine.setNatureMix(natureMix);
       engine.setOcclusion(roomProps.curtainClose);
       await engine.start(config, hardwareProfile, layerMix, peqBands);
       engine.setTimeWarp(true, 30);
+    } else if (warpAutoRunning) {
+      engine.setTimeWarp(false, 30);
     } else {
-      engine.setTimeWarp(!audioState.timeWarpActive, 30);
+      engine.setTimeWarp(true, 30);
     }
   }, [
     audioState.isPlaying,
     audioState.timeWarpActive,
+    audioState.timeWarpAutoAdvance,
     config,
     hardwareProfile,
     layerMix,
@@ -728,11 +810,84 @@ export default function App() {
         engine.setNatureMix(natureMix);
         engine.setOcclusion(roomProps.curtainClose);
         await engine.start(config, hardwareProfile, layerMix, peqBands);
-        engine.setTimeWarp(true, 30);
       }
       engine.scrubTo(p01);
     },
     [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]
+  );
+
+  const handleStageDbChange = useCallback(
+    (stage: AuditionStage, db: number) => {
+      const clamped = Math.max(-24, Math.min(3, Math.round(db)));
+      const field =
+        stage === 'fall-asleep'
+          ? 'fallAsleepDb'
+          : stage === 'deep-sleep'
+            ? 'deepDb'
+            : 'shieldDb';
+      handleConfigChange({ [field]: clamped });
+      if (
+        audioState.isPlaying &&
+        audioState.timeWarpActive &&
+        !audioState.timeWarpAutoAdvance &&
+        audioState.auditionStage !== stage
+      ) {
+        audioRef.current?.holdAtStage(stage);
+      }
+    },
+    [
+      audioState.isPlaying,
+      audioState.timeWarpActive,
+      audioState.timeWarpAutoAdvance,
+      audioState.auditionStage,
+      handleConfigChange
+    ]
+  );
+
+  const handleStageHandleActivate = useCallback(
+    (stage: AuditionStage) => {
+      if (audioState.isPlaying) {
+        audioRef.current?.holdAtStage(stage);
+      }
+    },
+    [audioState.isPlaying]
+  );
+
+  const handleToggleStageAudition = useCallback(
+    async (stage: AuditionStage) => {
+      const engine = audioRef.current;
+      if (!engine) return;
+      if (audioState.isPlaying && audioState.auditionStage === stage) {
+        engine.holdAtStage(null);
+        showToast('已退出阶段试听 · 恢复实时护眠进度');
+        return;
+      }
+      engine.setAuditionScene(null);
+      if (!audioState.isPlaying) {
+        engine.setNatureMix(natureMix);
+        engine.setOcclusion(roomProps.curtainClose);
+        engine.setWeatherIntensity(roomProps.weatherIntensity);
+        await engine.start(config, hardwareProfile, layerMix, peqBands);
+      }
+      engine.holdAtStage(stage);
+      const meta = STAGE_VOL_META.find((m) => m.stage === stage);
+      const dbVal = meta ? config[meta.field] : 0;
+      showToast(
+        `正在试听${meta?.label ?? '阶段'}：${fmtSignedDb(dbVal)} · 拖动滑杆或曲线圆点实时生效`
+      );
+    },
+    [
+      audioState.isPlaying,
+      audioState.auditionStage,
+      config,
+      hardwareProfile,
+      layerMix,
+      natureMix,
+      peqBands,
+      roomProps.curtainClose,
+      roomProps.weatherIntensity,
+      showToast
+    ]
   );
 
   const emitFootstepPulse = useCallback(() => {
@@ -883,6 +1038,14 @@ export default function App() {
   const activeNatureCount = Object.values(natureMix).filter((v) => (v ?? 0) > 0.01).length;
   const activeSceneMeta = SCENE_CATALOG[effectiveDisplayScene];
   const spectrumVisible = !hudImmersive && displayMode !== 'blackout';
+  const warpAutoRunning = audioState.timeWarpActive && audioState.timeWarpAutoAdvance;
+  const pinnedAuditionActive =
+    audioState.auditionStage !== null ||
+    (audioState.timeWarpActive && !audioState.timeWarpAutoAdvance);
+  const activeAuditionMeta = audioState.auditionStage
+    ? STAGE_VOL_META.find((m) => m.stage === audioState.auditionStage) ?? null
+    : null;
+  const outputMeta = HARDWARE_PROFILE_MAP[hardwareProfile];
 
   return (
     <div className="app-shell">
@@ -929,17 +1092,72 @@ export default function App() {
                   ? `贪睡中 · ${formatClockTime(audioState.alarmSnoozeUntilMs)} 再响`
                   : audioState.auditionScene
                     ? `试听抗震舱 · ${SCENE_CATALOG[audioState.auditionScene].name}`
-                    : audioState.isPlaying
-                      ? activeEval.stageLabel
-                      : '待命 · 四阶段护盾就绪'}
+                    : activeAuditionMeta
+                      ? `试听${activeAuditionMeta.label} · ${fmtSignedDb(config[activeAuditionMeta.field])}`
+                      : audioState.isPlaying
+                        ? activeEval.stageLabel
+                        : '待命 · 四阶段护盾就绪'}
               </strong>
-              <span>
-                {hardwareProfile === 'ipad-speakers'
-                  ? 'iPad M5 扬声器'
-                  : hardwareProfile === 'desktop-speakers'
-                    ? '有源音箱'
-                    : '耳机 HRTF'}
-              </span>
+              <span className="stage-pill-sep" aria-hidden="true" />
+              <div className="output-selector-wrap" ref={outputMenuRef}>
+                <button
+                  type="button"
+                  className={`output-trigger-btn ${outputMenuOpen ? 'open' : ''}`}
+                  onClick={() => {
+                    resetHudIdleTimer();
+                    setOutputMenuOpen((v) => !v);
+                  }}
+                  aria-expanded={outputMenuOpen}
+                  aria-haspopup="listbox"
+                  title="切换播放输出设备声学适配"
+                >
+                  {renderOutputIcon(hardwareProfile, 13)}
+                  <span>{outputMeta.shortLabel}</span>
+                  <ChevronDown size={13} className={outputMenuOpen ? 'rotated' : ''} />
+                </button>
+                {outputMenuOpen && (
+                  <div className="output-popover" role="listbox" aria-label="选择播放输出设备">
+                    {HARDWARE_PROFILE_LIST.map((p) => {
+                      const active = hardwareProfile === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className={`output-option ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            handleHardwareChange(p.id);
+                            setOutputMenuOpen(false);
+                            showToast(`已切换输出适配：${p.shortLabel} · ${p.badge}`);
+                          }}
+                        >
+                          <div className="output-option-icon">{renderOutputIcon(p.id, 16)}</div>
+                          <div className="output-option-body">
+                            <div className="output-option-title">
+                              <strong>{p.title}</strong>
+                              <span>{p.badge}</span>
+                            </div>
+                            <small>{p.spec}</small>
+                          </div>
+                          {active && <Check size={15} className="output-option-check" />}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      className="output-popover-foot"
+                      onClick={() => {
+                        setOutputMenuOpen(false);
+                        setDrawerTab('tuning');
+                        setDrawerOpen(true);
+                      }}
+                    >
+                      卧室驻波 PEQ 校准 →
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1011,10 +1229,23 @@ export default function App() {
               type="button"
               className="pill-btn"
               onClick={() => setDisplayMode('blackout')}
-              title="进入 Tandem OLED 0 nit 纯黑停绘省电模式（双击唤醒）"
+              title="进入纯黑低耗熄屏模式（保持标签页开启，闹钟准时响铃，双击唤醒）"
             >
               <Moon size={16} />
-              OLED 熄屏
+              纯黑熄屏
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                resetHudIdleTimer();
+                setOnboardingOpen(true);
+              }}
+              title="查看使用引导"
+              aria-label="查看使用引导"
+            >
+              <HelpCircle size={18} />
             </button>
 
             <button
@@ -1024,7 +1255,7 @@ export default function App() {
                 setDrawerTab('tuning');
                 setDrawerOpen(true);
               }}
-              aria-label="打开声学控制台与自检"
+              aria-label="打开声学控制台与设备检测"
             >
               <SlidersHorizontal size={18} />
             </button>
@@ -1034,14 +1265,68 @@ export default function App() {
         {/* Center tranquil clock */}
         <section className="center-stage">
           <div className="clock-readout">{clockDisplay}</div>
+          <div className="alarm-hero-bar hud-interactive" onPointerDown={resetHudIdleTimer}>
+            {config.alarmEnabled ? (
+              <div className="alarm-hero-pill active">
+                <BellRing size={15} className="alarm-bell-anim" />
+                <span className="alarm-hero-text">
+                  {audioState.alarmSnoozeUntilMs
+                    ? `贪睡中 · ${formatClockTime(audioState.alarmSnoozeUntilMs)} 再次响铃`
+                    : `内置晨间闹钟 · ${config.alarmTime} 持续渐强唤醒`}
+                </span>
+                <button
+                  type="button"
+                  className={`alarm-pill-action ${audioState.alarmRinging && audioState.alarmIsPreview ? 'ringing' : ''}`}
+                  onClick={() => audioRef.current?.toggleAlarmPreview()}
+                >
+                  {audioState.alarmRinging && audioState.alarmIsPreview ? '停止试听' : '试听'}
+                </button>
+                <button
+                  type="button"
+                  className="alarm-pill-action toggle-on"
+                  onClick={() => {
+                    handleConfigChange({ alarmEnabled: false });
+                    showToast('已关闭晨间唤醒闹钟');
+                  }}
+                >
+                  开启中
+                </button>
+              </div>
+            ) : (
+              <div className="alarm-hero-pill muted">
+                <button
+                  type="button"
+                  className="alarm-hero-enable"
+                  onClick={() => {
+                    handleConfigChange({ alarmEnabled: true });
+                    showToast(`已开启晨间闹钟 · ${config.alarmTime} 持续渐强唤醒`);
+                  }}
+                >
+                  <BellOff size={15} />
+                  <span>内置晨间闹钟已关 · 点击开启 ({config.alarmTime})</span>
+                </button>
+                <button
+                  type="button"
+                  className={`alarm-pill-action ${audioState.alarmRinging && audioState.alarmIsPreview ? 'ringing' : ''}`}
+                  onClick={() => audioRef.current?.toggleAlarmPreview()}
+                >
+                  {audioState.alarmRinging && audioState.alarmIsPreview ? '停止试听' : '试听'}
+                </button>
+              </div>
+            )}
+          </div>
           <div className="clock-sub">
-            {audioState.timeWarpActive
+            {warpAutoRunning
               ? '30 秒整夜极速试听中 · 拖动下方曲线可跳转任意阶段'
-              : audioState.isPlaying
-                ? visualMode === 'shader25d'
-                  ? `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 低功耗 2.5D 护眠运行中`
-                  : `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 轻点舱内灯具/窗帘/微钟交互`
-                : `楼上预计 ${config.morningNoiseTime} 活动 · 提前 ${Math.round(activeResolved.effectiveRampMin)} 分钟无感脱敏 · ${config.alarmEnabled ? `${config.alarmTime} 持续响铃唤醒` : '闹钟已关'}`}
+              : pinnedAuditionActive
+                ? activeAuditionMeta
+                  ? `已锁定试听「${activeAuditionMeta.label}」(${fmtSignedDb(config[activeAuditionMeta.field])}) · 可实时拖动滑杆或曲线圆点`
+                  : '已锁定曲线试听点 · 点击「退出试听」恢复实时进度'
+                : audioState.isPlaying
+                  ? visualMode === 'shader25d'
+                    ? `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 低功耗 2.5D 护眠运行中`
+                    : `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 轻点舱内灯具/窗帘/微钟交互`
+                  : `楼上预计 ${config.morningNoiseTime} 活动 · 提前 ${Math.round(activeResolved.effectiveRampMin)} 分钟无感脱敏 · ${config.alarmEnabled ? `${config.alarmTime} 持续响铃唤醒` : '闹钟已关'}`}
           </div>
           <div className="live-metrics-row">
             <span className="metric-chip">
@@ -1074,14 +1359,27 @@ export default function App() {
               <div className="timeline-meta">
                 <span>均值 {activeEval.avgSlopeDbPerMin.toFixed(2)} dB/min</span>
                 <span>LPF {Math.round(activeEval.newLpfHz)} Hz</span>
+                {pinnedAuditionActive && (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    style={{ flex: '0 0 auto', minHeight: 28, padding: '0 9px' }}
+                    onClick={() => {
+                      audioRef.current?.holdAtStage(null);
+                      showToast('已退出试听 · 恢复实时护眠进度');
+                    }}
+                  >
+                    退出试听
+                  </button>
+                )}
                 <button
                   type="button"
-                  className={`mini-btn ${audioState.timeWarpActive ? 'active' : ''}`}
-                  style={{ flex: '0 0 auto', minHeight: 30, padding: '0 10px' }}
+                  className={`mini-btn ${warpAutoRunning ? 'active' : ''}`}
+                  style={{ flex: '0 0 auto', minHeight: 28, padding: '0 10px' }}
                   onClick={handleToggleWarp}
                 >
                   <FastForward size={13} />
-                  {audioState.timeWarpActive ? '退出 30s 试听' : '30s 极速试听'}
+                  {warpAutoRunning ? '退出 30s 试听' : '30s 极速试听'}
                 </button>
               </div>
             </div>
@@ -1091,8 +1389,48 @@ export default function App() {
               resolved={activeResolved}
               evalState={activeEval}
               timeWarpActive={audioState.timeWarpActive}
+              auditionStage={audioState.auditionStage}
               onScrub={handleScrub}
+              onStageDbChange={handleStageDbChange}
+              onStageHandleActivate={handleStageHandleActivate}
             />
+
+            <div className="stage-volumes-grid">
+              {STAGE_VOL_META.map((item) => {
+                const dbVal = config[item.field];
+                const isAud = audioState.isPlaying && audioState.auditionStage === item.stage;
+                return (
+                  <div
+                    key={item.stage}
+                    className={`stage-vol-item ${isAud ? 'auditioning' : ''} ${item.isAmber ? 'amber' : ''}`}
+                  >
+                    <div className="stage-vol-head">
+                      <span className="stage-vol-label">{item.label}</span>
+                      <code>{fmtSignedDb(dbVal)}</code>
+                      <button
+                        type="button"
+                        className={`stage-audition-btn ${isAud ? 'active' : ''}`}
+                        onClick={() => handleToggleStageAudition(item.stage)}
+                        title={isAud ? '点击停止并恢复实时进度' : `锁定试听${item.label}`}
+                      >
+                        <Volume2 size={11} />
+                        {isAud ? '试听中' : '试听'}
+                      </button>
+                    </div>
+                    <input
+                      type="range"
+                      className={item.isAmber ? '' : 'teal'}
+                      min={-24}
+                      max={3}
+                      step={1}
+                      value={dbVal}
+                      aria-label={`${item.label}音量`}
+                      onChange={(e) => handleStageDbChange(item.stage, Number(e.target.value))}
+                    />
+                  </div>
+                );
+              })}
+            </div>
 
             <div className="quick-times">
               <label className="time-field">
@@ -1111,15 +1449,35 @@ export default function App() {
                   onChange={(e) => handleConfigChange({ morningNoiseTime: e.target.value })}
                 />
               </label>
-              <label className="time-field">
-                <BellRing size={13} style={{ color: config.alarmEnabled ? '#d98a3c' : 'inherit' }} />
-                持续唤醒
+              <div className={`time-field alarm-field ${config.alarmEnabled ? 'enabled' : 'disabled'}`}>
+                <button
+                  type="button"
+                  className={`alarm-inline-toggle ${config.alarmEnabled ? 'on' : ''}`}
+                  onClick={() => {
+                    const next = !config.alarmEnabled;
+                    handleConfigChange({ alarmEnabled: next });
+                    showToast(next ? `已开启晨间闹钟 · ${config.alarmTime}` : '已关闭晨间闹钟');
+                  }}
+                  title={config.alarmEnabled ? '点击关闭晨间闹钟' : '点击开启晨间闹钟'}
+                >
+                  {config.alarmEnabled ? <BellRing size={13} /> : <BellOff size={13} />}
+                  <span>闹钟</span>
+                </button>
                 <input
                   type="time"
                   value={config.alarmTime}
+                  disabled={!config.alarmEnabled}
+                  aria-label="晨间闹钟时间"
                   onChange={(e) => handleConfigChange({ alarmTime: e.target.value })}
                 />
-              </label>
+                <button
+                  type="button"
+                  className={`alarm-pill-action compact ${audioState.alarmRinging && audioState.alarmIsPreview ? 'ringing' : ''}`}
+                  onClick={() => audioRef.current?.toggleAlarmPreview()}
+                >
+                  {audioState.alarmRinging && audioState.alarmIsPreview ? '停' : '试听'}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1242,12 +1600,14 @@ export default function App() {
         onClearStem={() => audioRef.current?.clearCustomStem()}
         onExport={handleExport}
         onAlarmPreview={() => audioRef.current?.toggleAlarmPreview()}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
       />
 
       <OledBlackoutOverlay
         visible={displayMode === 'blackout' && !audioState.alarmRinging}
         clockText={clockDisplay}
-        stageLabel={audioState.isPlaying ? activeEval.stageLabel : 'OLED 纯黑待命'}
+        stageLabel={audioState.isPlaying ? activeEval.stageLabel : '纯黑待命'}
+        alarmLabel={config.alarmEnabled ? `闹钟 ${config.alarmTime}` : '闹钟已关'}
         onExit={() => setDisplayMode('vivid')}
       />
 
@@ -1258,6 +1618,21 @@ export default function App() {
         sceneName={activeSceneMeta.name}
         onDismiss={handleDismissAlarm}
         onSnooze={handleSnoozeAlarm}
+      />
+
+      <OnboardingGuide
+        open={onboardingOpen}
+        hardwareProfile={hardwareProfile}
+        alarmTime={config.alarmTime}
+        alarmEnabled={config.alarmEnabled}
+        alarmPreviewing={audioState.alarmRinging && audioState.alarmIsPreview}
+        onHardwareChange={(p) => {
+          handleHardwareChange(p);
+          showToast(`已适配：${HARDWARE_PROFILE_MAP[p].shortLabel} · ${HARDWARE_PROFILE_MAP[p].badge}`);
+        }}
+        onAlarmPreview={() => audioRef.current?.toggleAlarmPreview()}
+        onSkip={handleCloseOnboarding}
+        onComplete={handleCloseOnboarding}
       />
     </div>
   );

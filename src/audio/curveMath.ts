@@ -1,4 +1,5 @@
 import type {
+  AuditionStage,
   ResolvedTimeline,
   SleepScheduleConfig,
   SleepStage,
@@ -117,7 +118,7 @@ export function resolveNightTimeline(
   }
   const clampedNoiseMs = Math.min(alarmMs, bestNoiseMs);
 
-  const deltaDb = Math.max(0, (config.shieldDb ?? 0) - (config.deepDb ?? -13));
+  const deltaDb = Math.abs((config.shieldDb ?? 0) - (config.deepDb ?? -6));
   const desiredRampMin = config.autoRampDuration
     ? computeDynamicRampDurationMin(deltaDb)
     : clamp(config.rampDurationMin ?? 45, 5, 180);
@@ -246,6 +247,32 @@ export function evaluateTimelineAt(
     remainingMs,
     wallMs: t
   };
+}
+
+/**
+ * Maps an editable volume stage to a normalized [0, 1) timeline position for live audition.
+ * Never reaches 1.0 so auditing the morning shield stage never triggers the wake alarm.
+ */
+export function getStageAuditionProgress01(
+  stage: AuditionStage,
+  timeline: ResolvedTimeline
+): number {
+  const totalMs = Math.max(1, timeline.totalMs);
+  if (stage === 'fall-asleep') {
+    return 0.0;
+  }
+  if (stage === 'deep-sleep') {
+    const deepMs =
+      timeline.rampStartMs > timeline.deepStartMs
+        ? (timeline.deepStartMs + timeline.rampStartMs) * 0.5
+        : timeline.deepStartMs;
+    return clamp((deepMs - timeline.startMs) / totalMs, 0, 0.99);
+  }
+  const shieldMs =
+    timeline.alarmMs > timeline.shieldStartMs
+      ? (timeline.shieldStartMs + timeline.alarmMs) * 0.5
+      : timeline.shieldStartMs;
+  return clamp((shieldMs - timeline.startMs) / totalMs, 0, 0.995);
 }
 
 /**
