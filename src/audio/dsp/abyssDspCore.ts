@@ -84,6 +84,8 @@ export interface DspControlSnapshot {
   weatherIntensity?: number;
   /** Wall-clock synchronization anchor (ms) for real-time mode. */
   wallClockMs?: number;
+  /** Optional scene audition override (used while editing shield slot). */
+  auditionScene?: PodSceneId | null;
   /** Time-warp preview controls. */
   timeWarpActive?: boolean;
   warpAutoAdvance?: boolean;
@@ -108,6 +110,9 @@ export interface DspTelemetry {
   curtainClose: number;
   timeline: TimelineEval;
   alarmTriggered: boolean;
+  alarmRinging: boolean;
+  alarmIsPreview: boolean;
+  alarmSnoozeUntilMs: number | null;
 }
 
 /**
@@ -298,9 +303,9 @@ class PodSceneVoiceBank {
     macro: MacroWeatherState,
     deepFactor01: number
   ): void {
-    if (id === 'abyss') this.abyssMod.updateControl(dtSec);
+    if (id === 'abyss') this.abyssMod.updateControl(dtSec, deepFactor01);
     else if (id === 'train') this.trainMod.updateControl(dtSec, deepFactor01);
-    else if (id === 'space') this.spaceMod.updateControl(dtSec);
+    else if (id === 'space') this.spaceMod.updateControl(dtSec, deepFactor01);
     else this.tentMod.updateControl(dtSec, macro, deepFactor01);
   }
 
@@ -400,6 +405,10 @@ export class AbyssDspCore {
   private offlineCompressPreview = false;
   private offlineSuppressAlarm = false;
   private alarmTriggered = false;
+  private alarmSnoozeUntilMs: number | null = null;
+  private auditionScene: PodSceneId | null = null;
+  private readonly alarmBedDuckSmoother: OnePoleSmoother;
+  private readonly subSceneScaleSmoother: OnePoleSmoother;
 
   // Shared Macro Weather & 64-slot Zero-GC SoA Particle Pool
   private readonly macroWeather: MacroWeatherState;
@@ -635,6 +644,8 @@ export class AbyssDspCore {
     this.sweepGainSmoother = new OnePoleSmoother(0, 0.04, this.sr);
 
     this.wakeAlarm = new WakeAlarmSynth(this.sr);
+    this.alarmBedDuckSmoother = new OnePoleSmoother(1.0, 0.45, this.sr);
+    this.subSceneScaleSmoother = new OnePoleSmoother(0.62, 0.20, this.sr);
     this.footstepDemo = new FootstepDemoSynth(this.sr);
     this.limiter = new TruePeakLookaheadLimiter(this.sr);
 
@@ -747,13 +758,25 @@ export class AbyssDspCore {
       this.offlineSuppressAlarm = snap.offlineSuppressAlarm;
     }
 
+    if (snap.auditionScene !== undefined) {
+      this.auditionScene = snap.auditionScene ? normalizeSceneId(snap.auditionScene) : null;
+      const targetSleep = this.auditionScene ?? normalizeSceneId(this.config.sleepScene);
+      this.sleepBank.setTargetScene(targetSleep, imm);
+    }
+
     if (snap.config) {
       const prevAlarmEnabled = this.config.alarmEnabled;
+      const prevAlarmTime = this.config.alarmTime;
       this.config = { ...snap.config };
-      if (!prevAlarmEnabled && this.config.alarmEnabled) {
+      if ((!prevAlarmEnabled && this.config.alarmEnabled) || prevAlarmTime !== this.config.alarmTime) {
         this.alarmTriggered = false;
+        this.alarmSnoozeUntilMs = null;
       }
-      this.sleepBank.setTargetScene(this.config.sleepScene, imm);
+      if (!this.config.alarmEnabled && this.wakeAlarm.isRinging && !this.wakeAlarm.isPreview) {
+        this.wakeAlarm.stop();
+        this.alarmSnoozeUntilMs = null;
+      }
+      this.sleepBank.setTargetScene(this.auditionScene ?? this.config.sleepScene, imm);
       this.shieldBank.setTargetScene(this.config.shieldScene, imm);
       if (imm) {
         this.masterVolSmoother.snap(this.config.masterVolume);
@@ -870,7 +893,22 @@ export class AbyssDspCore {
   }
 
   public triggerAlarmPreview(): void {
-    this.wakeAlarm.trigger();
+    this.wakeAlarm.startContinuous(true, 180);
+  }
+
+  public stopAlarm(): void {
+    this.wakeAlarm.stop();
+    this.alarmSnoozeUntilMs = null;
+  }
+
+  public snoozeAlarm(minutes = 5): void {
+    this.wakeAlarm.stop();
+    const safeMin = clamp(minutes, 1, 30);
+    this.alarmSnoozeUntilMs = this.estimateCurrentWallMs() + safeMin * 60_000;
+  }
+
+  public get isAlarmRinging(): boolean {
+    return this.wakeAlarm.isRinging;
   }
 
   public setSweep(active: boolean, freqHz = 63): void {
@@ -893,7 +931,10 @@ export class AbyssDspCore {
       layer1RmsDb,
       curtainClose: this.curtainSmoother.current,
       timeline: this.timelineEval,
-      alarmTriggered: this.alarmTriggered
+      alarmTriggered: this.alarmTriggered,
+      alarmRinging: this.wakeAlarm.isRinging,
+      alarmIsPreview: this.wakeAlarm.isPreview,
+      alarmSnoozeUntilMs: this.alarmSnoozeUntilMs
     };
   }
 
@@ -950,26 +991,63 @@ export class AbyssDspCore {
       this.warpProgress01 = ev.progress01;
     }
 
-    // Trigger morning gentle pentatonic wake chime once on real-time transition to 'alarm'
+    // Trigger continuous progressive morning wake alarm on real-time transition to 'alarm'
+    // or when a user-requested snooze window expires!
     if (
-      ev.stage === 'alarm' &&
       this.config.alarmEnabled &&
       !this.timeWarpActive &&
-      !this.offlineSuppressAlarm &&
-      !this.alarmTriggered
+      !this.offlineSuppressAlarm
     ) {
-      this.alarmTriggered = true;
-      this.wakeAlarm.trigger();
+      if (this.alarmSnoozeUntilMs !== null && evalWallMs >= this.alarmSnoozeUntilMs) {
+        this.alarmSnoozeUntilMs = null;
+        this.alarmTriggered = true;
+        this.wakeAlarm.startContinuous(false, 1200);
+      } else if (ev.stage === 'alarm' && !this.alarmTriggered) {
+        this.alarmTriggered = true;
+        this.wakeAlarm.startContinuous(false, 1200);
+      }
     }
 
+    // Smoothly duck sleep noise bed by -10.5 dB while continuous alarm is actively ringing
+    const bedDuckTarget = this.wakeAlarm.isRinging ? 0.30 : 1.0;
+    if (snap) this.alarmBedDuckSmoother.snap(bedDuckTarget);
+    else this.alarmBedDuckSmoother.setTarget(bedDuckTarget);
+
+    // Scene-tailored Layer 1 sub-bed headroom: lets each pod's signature textures shine upfront
+    // during fall-asleep/audition while building full anti-footstep sub armor during morning shield!
+    const activePodForSub =
+      ev.morphMix >= 0.5 && !this.auditionScene
+        ? this.shieldBank.currentScene
+        : this.sleepBank.currentScene;
+    const baseSubProfile =
+      activePodForSub === 'abyss'
+        ? 0.62
+        : activePodForSub === 'space'
+          ? 0.44
+          : activePodForSub === 'train'
+            ? 0.36
+            : 0.42;
+    const shieldBoost01 =
+      this.auditionScene !== null
+        ? 0
+        : ev.stage === 'shield' || ev.stage === 'alarm'
+          ? 1.0
+          : ev.stage === 'ramp'
+            ? ev.stageProgress01
+            : 0;
+    const subScaleTarget = baseSubProfile + (0.96 - baseSubProfile) * shieldBoost01;
+    if (snap) this.subSceneScaleSmoother.snap(subScaleTarget);
+    else this.subSceneScaleSmoother.setTarget(subScaleTarget);
+
+    const effectiveMorph = this.auditionScene !== null ? 0 : ev.morphMix;
     // Quintic S-curve gain & Bottom-Up morph targets
     const targetGain = dbToGain(ev.targetDb);
     if (snap) {
       this.curveGainSmoother.snap(targetGain);
-      this.morphSmoother.snap(ev.morphMix);
+      this.morphSmoother.snap(effectiveMorph);
     } else {
       this.curveGainSmoother.setTarget(targetGain);
-      this.morphSmoother.setTarget(ev.morphMix);
+      this.morphSmoother.setTarget(effectiveMorph);
     }
 
     // ISO 226 dynamic HighShelf @ 2500 Hz
@@ -1044,19 +1122,20 @@ export class AbyssDspCore {
     if (mask & 256) this.natChime.updateControl(this.macroWeather, deepFactor01);
 
     // Smoothly morph Householder 4x4 FDN Reverb RT60 & damping (only recompute exp/pow when changed)
+    const revMorph = this.auditionScene !== null ? 0 : ev.morphMix;
     if (
       snap ||
       this.sleepBank.currentScene !== this.lastReverbSleep ||
       this.shieldBank.currentScene !== this.lastReverbShield ||
-      Math.abs(ev.morphMix - this.lastReverbMorph) > 0.002
+      Math.abs(revMorph - this.lastReverbMorph) > 0.002
     ) {
       this.lastReverbSleep = this.sleepBank.currentScene;
       this.lastReverbShield = this.shieldBank.currentScene;
-      this.lastReverbMorph = ev.morphMix;
+      this.lastReverbMorph = revMorph;
       this.reverbFdn.setSceneMorph(
         this.sleepBank.currentScene,
         this.shieldBank.currentScene,
-        ev.morphMix,
+        revMorph,
         snap
       );
     }
@@ -1273,11 +1352,12 @@ export class AbyssDspCore {
         this.updateControlRate64(false);
       }
 
-      const subMix = this.subBedSmoother.step();
+      const subMix = this.subBedSmoother.step() * this.subSceneScaleSmoother.step();
       const orgMix = this.organicBedSmoother.step();
       const microMix = this.microSmoother.step();
       const revMix = this.reverbSmoother.step();
       const morph = this.morphSmoother.step();
+      const alarmBedDuck = this.alarmBedDuckSmoother.step();
       this.curtainSmoother.step();
 
       // Clear particle bus accumulators
@@ -1500,8 +1580,9 @@ export class AbyssDspCore {
       }
 
       const masterVol = this.masterVolSmoother.step();
-      mixL = (mixL + this.alarmLR[0] * 1.85) * masterVol * edgeEnv;
-      mixR = (mixR + this.alarmLR[1] * 1.85) * masterVol * edgeEnv;
+      const alarmVol = Math.max(0.55, masterVol);
+      mixL = (mixL * alarmBedDuck * masterVol + this.alarmLR[0] * 2.15 * alarmVol) * edgeEnv;
+      mixR = (mixR * alarmBedDuck * masterVol + this.alarmLR[1] * 2.15 * alarmVol) * edgeEnv;
 
       // 9. Post-Curve Anti-ErP Sub-Audible Keep-Alive Pulse (~ -38 dBFS @ 41.5/44.5 Hz, fixes MAJOR-5!)
       // Placed AFTER curveGain so -13 ~ -24 dB deep-sleep valley never drops below EU ErP standby gate!

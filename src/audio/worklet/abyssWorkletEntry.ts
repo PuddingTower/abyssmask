@@ -1,7 +1,6 @@
 import type { NatureMix } from '../../types';
 import { AbyssDspCore, type DspControlSnapshot } from '../dsp/abyssDspCore';
 
-// Minimal self-contained AudioWorklet global ambient declarations for strict TypeScript builds
 declare abstract class AudioWorkletProcessor {
   readonly port: MessagePort;
   constructor(options?: unknown);
@@ -26,18 +25,22 @@ type WorkletInboundMessage =
   | { type: 'occlusion'; curtainClose: number; immediate?: boolean }
   | { type: 'footstep-demo' }
   | { type: 'alarm-preview' }
+  | { type: 'alarm-stop' }
+  | { type: 'alarm-snooze'; minutes?: number }
   | { type: 'sweep'; active: boolean; freqHz?: number }
   | { type: 'stop' };
 
 /**
  * Ultra-Thin Zero-Divergence AudioWorklet Shell ('abyss-mask-processor').
  * Delegates 100% of physical modeling, FDN reverb, 4-stage quintic curve progression,
- * curtain occlusion, post-curve Anti-ErP, and 5ms true-peak limiting to `AbyssDspCore`.
+ * curtain occlusion, continuous progressive wake alarm, post-curve Anti-ErP, and 5ms true-peak
+ * limiting to `AbyssDspCore`.
  */
 class AbyssMaskWorkletProcessor extends AudioWorkletProcessor {
   private readonly core: AbyssDspCore;
   private readonly sr: number;
   private framesSinceHeartbeat = 0;
+  private lastAlarmRinging = false;
   private alive = true;
 
   constructor(options?: unknown) {
@@ -64,6 +67,15 @@ class AbyssMaskWorkletProcessor extends AudioWorkletProcessor {
           break;
         case 'alarm-preview':
           this.core.triggerAlarmPreview();
+          this.emitHeartbeat();
+          break;
+        case 'alarm-stop':
+          this.core.stopAlarm();
+          this.emitHeartbeat();
+          break;
+        case 'alarm-snooze':
+          this.core.snoozeAlarm(msg.minutes ?? 5);
+          this.emitHeartbeat();
           break;
         case 'sweep':
           this.core.setSweep(Boolean(msg.active), msg.freqHz);
@@ -73,6 +85,20 @@ class AbyssMaskWorkletProcessor extends AudioWorkletProcessor {
           break;
       }
     };
+  }
+
+  private emitHeartbeat(): void {
+    const telemetry = this.core.getTelemetry();
+    this.lastAlarmRinging = telemetry.alarmRinging;
+    const audioTime =
+      typeof currentTime === 'number' && Number.isFinite(currentTime)
+        ? currentTime
+        : telemetry.audioTimeSec;
+    this.port.postMessage({
+      type: 'heartbeat',
+      audioTime,
+      telemetry
+    });
   }
 
   public process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
@@ -95,18 +121,10 @@ class AbyssMaskWorkletProcessor extends AudioWorkletProcessor {
     }
 
     this.framesSinceHeartbeat += frames;
-    if (this.framesSinceHeartbeat >= this.sr) {
+    const ringingNow = this.core.isAlarmRinging;
+    if (ringingNow !== this.lastAlarmRinging || this.framesSinceHeartbeat >= this.sr) {
       this.framesSinceHeartbeat = 0;
-      const telemetry = this.core.getTelemetry();
-      const audioTime =
-        typeof currentTime === 'number' && Number.isFinite(currentTime)
-          ? currentTime
-          : telemetry.audioTimeSec;
-      this.port.postMessage({
-        type: 'heartbeat',
-        audioTime,
-        telemetry
-      });
+      this.emitHeartbeat();
     }
 
     return true;

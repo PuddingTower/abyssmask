@@ -117,19 +117,19 @@ body,
 
 .room-toast {
   position: fixed;
-  top: max(22px, env(safe-area-inset-top));
+  top: max(74px, calc(env(safe-area-inset-top) + 64px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 4;
   pointer-events: none;
-  padding: 8px 16px;
+  padding: 7px 15px;
   border-radius: 999px;
   border: 1px solid rgba(217, 138, 60, 0.42);
-  background: rgba(12, 10, 8, 0.78);
+  background: rgba(12, 10, 8, 0.82);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: rgba(247, 210, 164, 0.96);
-  font-size: 13px;
+  font-size: 12.5px;
   letter-spacing: 0.04em;
   white-space: nowrap;
 }
@@ -214,7 +214,7 @@ body,
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -226,24 +226,24 @@ body,
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   color: var(--text-primary);
-  height: 44px;
-  min-width: 44px;
-  padding: 0 14px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   cursor: pointer;
   transition: background 0.2s ease, border-color 0.2s ease, transform 0.12s ease;
 }
 
 .icon-btn {
   padding: 0;
-  width: 44px;
+  width: 40px;
 }
 
 .icon-btn:hover,
@@ -267,6 +267,12 @@ body,
   border-color: rgba(62, 142, 155, 0.6);
   background: var(--teal-soft);
   color: #9de0ea;
+}
+
+.pill-btn.eco-active {
+  border-color: rgba(106, 175, 126, 0.65);
+  background: rgba(78, 168, 118, 0.18);
+  color: #a9e6be;
 }
 
 /* Center subtle stage indicator (keeps artwork clean) */
@@ -678,6 +684,28 @@ input[type="checkbox"] {
   background: rgba(217, 138, 60, 0.09);
 }
 
+.preset-card.current {
+  border-color: rgba(62, 142, 155, 0.72);
+  background: rgba(62, 142, 155, 0.13);
+}
+
+.preset-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.preset-tags em {
+  font-style: normal;
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(218, 226, 232, 0.82);
+}
+
 .preset-top {
   display: flex;
   justify-content: space-between;
@@ -1043,6 +1071,132 @@ input[type="range"].teal::-webkit-slider-thumb {
 .oled-dot.zero-nit {
   animation: none;
   opacity: 0;
+}
+
+/* Continuous Morning Wake Alarm Overlay */
+.wake-alarm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: radial-gradient(circle at 50% 38%, rgba(82, 42, 12, 0.92), rgba(7, 10, 14, 0.96) 70%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.wake-alarm-halo {
+  position: absolute;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(235, 148, 62, 0.28), rgba(235, 148, 62, 0) 70%);
+  animation: wake-pulse 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.wake-alarm-card {
+  position: relative;
+  width: min(440px, 94vw);
+  border-radius: 28px;
+  border: 1px solid rgba(235, 156, 76, 0.42);
+  background: rgba(14, 12, 10, 0.86);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  padding: 32px 26px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.wake-alarm-icon-ring {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffd39b;
+  background: rgba(217, 138, 60, 0.22);
+  border: 1px solid rgba(242, 170, 92, 0.55);
+  animation: wake-bell-sway 1.4s ease-in-out infinite;
+}
+
+.wake-alarm-kicker {
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: #f3c489;
+  font-weight: 600;
+}
+
+.wake-alarm-clock {
+  font-family: var(--font-mono);
+  font-size: clamp(46px, 9vw, 66px);
+  font-weight: 300;
+  letter-spacing: 0.08em;
+  color: #fff6ea;
+  line-height: 1.05;
+}
+
+.wake-alarm-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgba(232, 224, 214, 0.76);
+}
+
+.wake-alarm-actions {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  margin-top: 12px;
+}
+
+.wake-btn {
+  flex: 1;
+  min-height: 54px;
+  border-radius: 16px;
+  font-size: 15px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: transform 0.12s ease, background 0.18s ease;
+}
+
+.wake-btn:active {
+  transform: scale(0.97);
+}
+
+.wake-btn.snooze {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.wake-btn.dismiss {
+  border: 1px solid rgba(245, 174, 96, 0.72);
+  background: linear-gradient(135deg, rgba(226, 142, 58, 0.45), rgba(168, 86, 24, 0.42));
+  color: #fff4e4;
+}
+
+@keyframes wake-pulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.55; }
+  50% { transform: scale(1.14); opacity: 1; }
+}
+
+@keyframes wake-bell-sway {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-10deg); }
+  40% { transform: rotate(10deg); }
+  60% { transform: rotate(-6deg); }
+  80% { transform: rotate(6deg); }
 }
 
 /* Portrait iPad & narrow mobile */

@@ -9,6 +9,10 @@ dist-ssr/
 
 # Local & video/audio large artifacts
 deliverables/
+docs/
+scripts/
+start-abyssmask.ps1
+一键启动静界.bat
 explainer-film/
 preview-shots/
 tools/

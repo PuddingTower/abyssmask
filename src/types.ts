@@ -10,6 +10,8 @@ export function normalizeSceneId(id: SceneId): PodSceneId {
   return id;
 }
 
+export type VisualRenderMode = '3d' | 'shader25d';
+
 export type NatureTrackId =
   | 'rain-tent'
   | 'rain-window'
@@ -36,12 +38,16 @@ export interface NatureTrackMeta {
 
 export interface SoundPreset {
   id: string;
+  podId: PodSceneId;
   name: string;
-  inspiration: string;
+  subtitle: string;
   description: string;
-  sleepScene: SceneId;
-  shieldScene: SceneId;
+  signatureTags: string[];
+  sleepScene: PodSceneId;
+  shieldScene: PodSceneId;
   natureMix: NatureMix;
+  defaultLampLevel: number;
+  defaultWeatherIntensity: number;
 }
 
 export interface RoomPropsState {
@@ -113,7 +119,7 @@ export interface SleepScheduleConfig {
   autoRampDuration: boolean;
   /** HH:MM morning wake alarm */
   alarmTime: string;
-  /** Enable gentle pentatonic wake chime */
+  /** Enable continuous progressive morning wake alarm */
   alarmEnabled: boolean;
   /** Scene played during fall-asleep & deep-sleep */
   sleepScene: SceneId;
@@ -207,6 +213,14 @@ export interface AudioRuntimeState {
   lastError: string | null;
   loadingNatureIds?: NatureTrackId[];
   curtainOcclusion?: number;
+  /** True while the continuous morning alarm (or live preview) is actively ringing */
+  alarmRinging: boolean;
+  /** True when ringing is triggered by manual preview rather than scheduled morning wake */
+  alarmIsPreview: boolean;
+  /** Wall timestamp when snooze ends (null if not snoozed) */
+  alarmSnoozeUntilMs: number | null;
+  /** Optional scene audition override while editing shield slot */
+  auditionScene: PodSceneId | null;
 }
 
 export interface VisualControlState {
@@ -214,12 +228,12 @@ export interface VisualControlState {
   secondaryScene: SceneId;
   /** 0 = scene, 1 = secondaryScene */
   morphMix: number;
-  /** 1.0 = full 3A preview, 0.06 = eye-safe dim, 0.0 = OLED pure black stop rAF */
+  /** 1.0 = full preview, 0.06 = eye-safe dim, 0.0 = OLED pure black stop rAF */
   dimming: number;
   lowEnergy: number;
   midEnergy: number;
   stage: SleepStage;
-  /** 60 = interactive vivid, 30 = idle vivid, 15 = dim, 0 = stopped blackout */
+  /** 60 = interactive vivid, 24 = idle vivid, 12 = dim, 0 = stopped blackout */
   fpsCap: number;
   /** Subtle ripple pulse (0..1) triggered on footstep test */
   footstepPulse: number;
@@ -238,6 +252,7 @@ export interface SleepVisualCompilerLog {
   hasWebGL2: boolean;
   renderer?: string;
   podCount?: number;
+  mode?: VisualRenderMode;
 }
 
 export interface SleepVisualDebugBridge {
@@ -264,7 +279,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
   abyss: {
     id: 'abyss',
     name: '深海潜眠舱',
-    subtitle: '圆筒耐压观测舱 · 45–150 Hz 远洋暗涌与焦散',
+    subtitle: '圆筒耐压深海舱 · 温跃暗涌、气泡柱与水听声呐',
     tag: '重步专精',
     accentHex: '#3E8E9B',
     targetHz: '45–150 Hz'
@@ -272,7 +287,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
   train: {
     id: 'train',
     name: '雨夜软卧舱',
-    subtitle: '胡桃木单人包厢 · 25m 钢轨双响与斜雨掠光',
+    subtitle: '胡桃木夜行包厢 · 25m 钢轨四拍、斜雨打窗与远雷',
     tag: '王牌催眠',
     accentHex: '#C78A4E',
     targetHz: '48–680 Hz'
@@ -280,7 +295,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
   space: {
     id: 'space',
     name: '轨道太空舱',
-    subtitle: '低轨穹顶睡眠茧 · 零嗡层流风道与地球弧光',
+    subtitle: '低轨穹顶静音茧 · 层流风道、恒压护盾与星尘微光',
     tag: '浅睡铁壁',
     accentHex: '#6F8BA0',
     targetHz: '52–1450 Hz'
@@ -288,7 +303,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
   tent: {
     id: 'tent',
     name: '深林雨夜帐篷',
-    subtitle: '双坡棉质帆布帐 · 鼓膜雨滴与余烬透光',
+    subtitle: '双坡帆布庇护营 · 鼓膜雨滴、银杉林雨与岩檐篝火',
     tag: '包裹庇护',
     accentHex: '#6A8F6B',
     targetHz: '95–1650 Hz'
@@ -330,10 +345,10 @@ export const DEFAULT_CONFIG: SleepScheduleConfig = {
 };
 
 export const DEFAULT_LAYER_MIX: LayerMix = {
-  subBed: 1.0,
-  organicBed: 0.9,
+  subBed: 0.85,
+  organicBed: 1.08,
   microEvents: 0.65,
-  reverb: 0.22
+  reverb: 0.28
 };
 
 export const DEFAULT_PEQ_BANDS: PeqBand[] = [

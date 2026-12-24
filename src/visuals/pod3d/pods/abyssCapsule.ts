@@ -58,7 +58,7 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
   gi.uGiLampColor.value.setRGB(1.0, 0.55, 0.19); // 1950K naval amber
   gi.uGiWindowPos.value.copy(winPos);
   gi.uGiWindowNormal.value.set(0, 0, 1);
-  gi.uGiNightFloor.value.setRGB(0.08, 0.14, 0.16);
+  gi.uGiNightFloor.value.setRGB(0.14, 0.25, 0.29);
   gi.uGiRoomCenter.value.set(-0.05, 0.76, -0.30);
   gi.uGiRoomHalf.value.set(1.05, 0.78, 1.32);
 
@@ -361,7 +361,7 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
   clockUnit.group.rotation.y = 0.86;
   group.add(clockUnit.group);
 
-  // Analog Brass Pressure / Ocean Current Gauge + Rotary Toggle (Weather Hotspot)
+  // Analog Brass Pressure / Ocean Current Gauge with precision 1200m CanvasTexture dial (Weather Hotspot)
   const gaugeGroup = new THREE.Group();
   gaugeGroup.position.set(-0.54, 0.78, -0.74);
   gaugeGroup.rotation.y = 0.74;
@@ -370,17 +370,62 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
     createCircularFlangeRing(0.068, 0.052, 0.024, 64, 0.004),
     brassMat
   );
-  const gaugeFaceMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x091114) });
+  const dialCanvas = document.createElement('canvas');
+  dialCanvas.width = 256;
+  dialCanvas.height = 256;
+  const dCtx = dialCanvas.getContext('2d');
+  if (dCtx) {
+    dCtx.fillStyle = '#071115';
+    dCtx.fillRect(0, 0, 256, 256);
+    dCtx.strokeStyle = 'rgba(72, 168, 178, 0.32)';
+    dCtx.lineWidth = 4;
+    dCtx.beginPath();
+    dCtx.arc(128, 128, 110, 0, Math.PI * 2);
+    dCtx.stroke();
+    for (let t = 0; t <= 16; t++) {
+      const a = Math.PI * 0.75 + (t / 16) * Math.PI * 1.5;
+      const major = t % 4 === 0;
+      const r0 = major ? 82 : 92;
+      const r1 = 104;
+      dCtx.strokeStyle = major ? 'rgba(235, 162, 86, 0.88)' : 'rgba(95, 170, 178, 0.45)';
+      dCtx.lineWidth = major ? 4 : 2;
+      dCtx.beginPath();
+      dCtx.moveTo(128 + Math.cos(a) * r0, 128 + Math.sin(a) * r0);
+      dCtx.lineTo(128 + Math.cos(a) * r1, 128 + Math.sin(a) * r1);
+      dCtx.stroke();
+    }
+    dCtx.fillStyle = 'rgba(225, 162, 92, 0.82)';
+    dCtx.font = 'bold 24px ui-monospace, monospace';
+    dCtx.textAlign = 'center';
+    dCtx.fillText('1200m', 128, 174);
+    dCtx.fillStyle = 'rgba(90, 175, 185, 0.65)';
+    dCtx.font = '16px ui-monospace, monospace';
+    dCtx.fillText('DEPTH', 128, 198);
+  }
+  const dialTex = new THREE.CanvasTexture(dialCanvas);
+  dialTex.colorSpace = THREE.SRGBColorSpace;
+  const gaugeFaceMat = new THREE.MeshBasicMaterial({ map: dialTex });
   const gaugeFace = new THREE.Mesh(new THREE.CircleGeometry(0.053, 48), gaugeFaceMat);
   gaugeFace.position.z = 0.005;
   const gaugeNeedle = new THREE.Mesh(
-    createBeveledPanel(0.005, 0.042, 0.004, 0.001, { bevelThickness: 0.001 }),
+    createBeveledPanel(0.0045, 0.044, 0.004, 0.001, { bevelThickness: 0.001 }),
     depthLedMat
   );
   gaugeNeedle.position.set(0.008, 0.010, 0.009);
   gaugeNeedle.rotation.z = -0.55;
   gaugeGroup.add(gaugeBezel, gaugeFace, gaugeNeedle);
   group.add(gaugeGroup);
+
+  // Right-side brushed brass vertical hydraulic pressure pipes & warm micro-valve indicator
+  for (const px of [0.76, 0.81]) {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 1.38, 16), brassMat);
+    pipe.position.set(px, 0.84, -0.96);
+    group.add(pipe);
+  }
+  const valveWheel = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.006, 12, 28), brassMat);
+  valveWheel.position.set(0.76, 0.72, -0.93);
+  valveWheel.rotation.y = -0.52;
+  group.add(valveWheel);
 
   // 8. Physical Lights (NO white AmbientLight! Purely local 1950K lamp specular + deep-sea window rim)
   const lampLight = new THREE.PointLight(0xff8e36, 0.95, 3.2, 1.75);
@@ -407,8 +452,8 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
     emberStrength: 0
   };
 
-  const defaultEye = new THREE.Vector3(-0.34, 0.69, 0.58);
-  const defaultTarget = new THREE.Vector3(0.04, 0.68, -1.08);
+  const defaultEye = new THREE.Vector3(-0.28, 0.74, 0.44);
+  const defaultTarget = new THREE.Vector3(0.06, 0.72, -1.08);
 
   return {
     id: 'abyss',
@@ -493,6 +538,7 @@ export function buildAbyssCapsulePod(texLib: PodPbrTextureLibrary): PodHandle {
       glassTubeMat.dispose();
       filamentMat.dispose();
       depthLedMat.dispose();
+      dialTex.dispose();
       gaugeFaceMat.dispose();
       disposePodObject3D(group);
     }

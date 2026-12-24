@@ -16,8 +16,10 @@ import type {
   NatureMix,
   NatureTrackId,
   PeqBand,
+  PodSceneId,
   SleepScheduleConfig,
-  SoundPreset
+  SoundPreset,
+  VisualRenderMode
 } from '../types';
 import { StandingWaveCalibrator } from './StandingWaveCalibrator';
 import { NatureSoundPanel } from './NatureSoundPanel';
@@ -26,6 +28,8 @@ interface IpadPreflightDrawerProps {
   open: boolean;
   initialTab?: 'nature' | 'tuning';
   onClose: () => void;
+  activePodId: PodSceneId;
+  visualMode: VisualRenderMode;
   config: SleepScheduleConfig;
   hardwareProfile: HardwareProfile;
   layerMix: LayerMix;
@@ -52,6 +56,8 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
   open,
   initialTab = 'tuning',
   onClose,
+  activePodId,
+  visualMode,
   config,
   hardwareProfile,
   layerMix,
@@ -119,6 +125,7 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
 
         {tab === 'nature' ? (
           <NatureSoundPanel
+            activePodId={activePodId}
             natureMix={natureMix}
             loadingIds={audioState.loadingNatureIds ?? []}
             onNatureTrackChange={onNatureTrackChange}
@@ -355,17 +362,24 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
           </div>
           <div className="toggle-row">
             <div>
-              启用晨间柔和五声音阶闹钟
-              <small>建议同时在 iPad 系统时钟设 +5 分钟兜底闹钟</small>
+              启用晨间持续渐强唤醒闹钟
+              <small>到点持续循环五声音阶钟琴并压柔底噪，直至手动关闭或贪睡 5 分钟</small>
             </div>
-            <button
-              type="button"
-              className="mini-btn"
-              style={{ flex: '0 0 auto', padding: '0 10px', minHeight: 32 }}
-              onClick={onAlarmPreview}
-            >
-              试听闹钟
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className={`mini-btn ${audioState.alarmRinging && audioState.alarmIsPreview ? 'active' : ''}`}
+                style={{ flex: '0 0 auto', padding: '0 10px', minHeight: 32 }}
+                onClick={onAlarmPreview}
+              >
+                {audioState.alarmRinging && audioState.alarmIsPreview ? '停止试听' : '持续试听'}
+              </button>
+              <input
+                type="checkbox"
+                checked={config.alarmEnabled}
+                onChange={(e) => onConfigChange({ alarmEnabled: e.target.checked })}
+              />
+            </div>
           </div>
         </div>
 
@@ -408,6 +422,12 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
                 }
               >
                 {audioState.keepAlive.wakeLock}
+              </span>
+            </div>
+            <div className="check-item">
+              <span>当前渲染管线</span>
+              <span className="badge-ok">
+                {visualMode === 'shader25d' ? '低功耗 2.5D Shader (20fps)' : '3D 交互舱 (懒加载 24fps)'}
               </span>
             </div>
             <div className="check-item">

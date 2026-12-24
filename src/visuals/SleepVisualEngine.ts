@@ -1,22 +1,12 @@
 /**
- * AbyssMask V3 VRChat-Style Three.js 3D Sleep Pod Rendering Engine
+ * AbyssMask V4 Three.js 3D Sleep Pod Rendering Engine
  *
- * Architecture & Red-Team Fixes:
- *   - Route A Enhanced: 100% procedural 3-segment beveled PBR 3D sleep pods (abyss, train, space, tent)
- *     + Dual-Basis Soft GI & Analytic Contact AO + 3D World-Ray 30s seamless GLSL window portals
- *     + 4 pods x 4 interactive diegetic physical switches (lamp, curtain, weather, 1900K micro-clock).
- *   - Fixes BLOCKER-1: setState() NEVER unlocks isManualSeekLocked or restarts live rAF; only explicit
- *     resumeLive() or setSeekLock(false) unlocks. Live 100ms telemetry is cached safely while locked.
- *   - Fixes MAJOR-2: 1.2s Eye-Blink Dip-to-Black cross-pod transition eliminates异形 circle/square window
- *     double-exposure; HDR RGBA16F master FBO + active FBO release during OLED blackout.
- *   - Fixes MAJOR-3: setFixedResolution(width, height) locks 4K/1080P capture buffers against ResizeObserver;
- *     default preserveDrawingBuffer: false frees Apple M5 TBDR bandwidth (enabled only on ?capture or captureMode).
- *   - Fixes MAJOR-4 & MAJOR-5: True 3D perspective (vFOV 44 landscape / 54 portrait, Roll = 0), AgX-Night
- *     soft-shoulder tone mapping + exact linearToSRGB + nocturnal blue clamp + spatial/temporal IGN dither.
- *   - Fixes MINOR-2 & MINOR-3: Deterministic footstepImpulseSec envelope (zero double-rAF race) + touch-action: none.
- *   - 5-Tier iPad Pro M5 Tandem OLED Power Scheduler:
- *       60fps interactive (1.8s spring convergence) -> 30fps idle vivid -> 15fps/DPR<=1.25/no-bloom dim
- *       -> 0fps/0-nit pure black + FBO release -> deterministic offline seekFrame(frameIdx, fps, loopDur).
+ * Architecture & Power Optimizations:
+ *   - Lazy single-pod instantiation with 2-pod LRU residency (cuts startup VRAM & compile cost ~75%).
+ *   - GPU vertex-shader tent breeze, Page Visibility auto-suspend + FBO release when hidden.
+ *   - 5-Tier Power Scheduler:
+ *       60fps interactive (1.5s spring convergence) -> 24fps idle vivid (DPR<=1.5)
+ *       -> 12fps/DPR<=1.0/no-bloom dim -> 0fps/0-nit pure black + FBO release -> seekFrame().
  */
 
 import * as THREE from 'three';
@@ -80,9 +70,10 @@ const DEFAULT_VISUAL_STATE: VisualControlState = {
   hasCustomBasePlate: false
 };
 
-const EYE_BLINK_DURATION_MS = 1200; // 1.2s Eye-Blink Dip-to-Black cross-pod transition
-const EYE_BLINK_SWAP_FRAC = 0.46;   // Swap active 3D pod at pure dark midpoint (~552ms)
-const INTERACTIVE_BOOST_MS = 1800;  // Keep 60fps for 1.8s spring convergence after interaction
+const EYE_BLINK_DURATION_MS = 1000; // 1.0s Eye-Blink Dip-to-Black cross-pod transition
+const EYE_BLINK_SWAP_FRAC = 0.46;   // Swap active 3D pod at pure dark midpoint
+const INTERACTIVE_BOOST_MS = 1500;  // Keep 60fps for 1.5s spring convergence after interaction
+const MAX_CACHED_PODS = 2;          // Keep at most 2 pods resident in GPU VRAM (sleep + shield)
 
 function detectUrlCaptureFlag(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
@@ -118,8 +109,10 @@ export class SleepVisualEngine {
   private scene3D: THREE.Scene | null = null;
   private texLib: PodPbrTextureLibrary | null = null;
   private pods: Partial<Record<PodSceneId, PodHandle>> = {};
+  private podLruOrder: PodSceneId[] = [];
   private cameraRig: PodCameraRig | null = null;
   private postPipeline: EyeSafePostPipeline | null = null;
+  private pageHidden = typeof document !== 'undefined' ? document.hidden : false;
 
   private state: VisualControlState;
   private roomProps: RoomPropsState;
@@ -153,6 +146,7 @@ export class SleepVisualEngine {
 
   private resizeObserver: ResizeObserver | null = null;
   private readonly boundWindowResize: () => void;
+  private readonly boundVisibilityChange: () => void;
   private readonly boundContextLost: (ev: Event) => void;
   private readonly boundContextRestored: () => void;
   private readonly boundTick: (nowMs: number) => void;
@@ -186,6 +180,18 @@ export class SleepVisualEngine {
     this.lastTickTimeMs = this.originTimeMs;
 
     this.boundWindowResize = () => this.resize();
+    this.boundVisibilityChange = () => {
+      this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+      if (this.pageHidden && !this.isManualSeekLocked) {
+        this.stopLoop();
+        this.postPipeline?.releaseTargets();
+      } else if (!this.pageHidden && !this.isManualSeekLocked) {
+        this.syncPowerSchedule(true);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    }
     this.boundContextLost = (ev: Event) => {
       ev.preventDefault();
       this.stopLoop();
@@ -552,8 +558,8 @@ export class SleepVisualEngine {
       targetW = this.fixedWidth;
       targetH = this.fixedHeight;
     } else {
-      // iPad Pro M5 Tandem OLED DPR budget: <= 1.25 in dim mode, <= 2.0 in vivid mode
-      const maxDpr = this.state.dimming <= 0.25 ? 1.25 : 2.0;
+      // Adaptive DPR budget: <= 1.0 in dim mode, <= 1.5 in vivid mode (saves ~44% fragment fill vs DPR 2.0)
+      const maxDpr = this.state.dimming <= 0.25 ? 1.0 : 1.5;
       const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
       const dpr = Math.min(rawDpr, maxDpr);
 
@@ -612,6 +618,9 @@ export class SleepVisualEngine {
       if (window.__sleepVisual === this.debugBridge) {
         delete window.__sleepVisual;
       }
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     }
 
     this.canvas.removeEventListener('webglcontextlost', this.boundContextLost);
@@ -697,24 +706,13 @@ export class SleepVisualEngine {
       scene3D.background = new THREE.Color(0x000000);
       this.scene3D = scene3D;
 
-      // Build seamless procedural PBR textures (< 15ms) & all 4 VRChat 3D sleep pods
+      // Build shared procedural PBR textures (< 12ms) & lazily instantiate ONLY the initial pod!
       const texLib = createPodPbrTextureLibrary();
       this.texLib = texLib;
 
-      this.pods = {
-        abyss: buildAbyssCapsulePod(texLib),
-        train: buildSleeperTrainPod(texLib),
-        space: buildOrbitalPod(texLib),
-        tent: buildForestTentPod(texLib)
-      };
-
-      for (const id of POD_SCENE_IDS) {
-        const pod = this.pods[id];
-        if (pod) {
-          pod.group.visible = true; // Temporarily visible so renderer.compile warms all 4 pods!
-          scene3D.add(pod.group);
-        }
-      }
+      this.pods = {};
+      this.podLruOrder = [];
+      this.ensurePodBuilt(this.displayedPodId);
 
       if (!this.cameraRig) {
         this.cameraRig = new PodCameraRig(this.canvas, {
@@ -742,8 +740,7 @@ export class SleepVisualEngine {
 
       this.postPipeline = new EyeSafePostPipeline(renderer);
 
-      // Pre-compile all 4 pods' shaders up-front so first cross-pod switch has zero stutter
-      // and getCompilerLog() validates 100% of GLSL programs immediately!
+      // Compile active pod immediately so first frame has zero stutter & validates GLSL
       if (this.cameraRig) {
         renderer.compile(scene3D, this.cameraRig.camera);
       }
@@ -789,7 +786,45 @@ export class SleepVisualEngine {
     return primary;
   }
 
+  private buildPodById(id: PodSceneId, texLib: PodPbrTextureLibrary): PodHandle {
+    if (id === 'abyss') return buildAbyssCapsulePod(texLib);
+    if (id === 'train') return buildSleeperTrainPod(texLib);
+    if (id === 'space') return buildOrbitalPod(texLib);
+    return buildForestTentPod(texLib);
+  }
+
+  private ensurePodBuilt(id: PodSceneId): PodHandle | null {
+    const existing = this.pods[id];
+    if (existing) {
+      this.podLruOrder = this.podLruOrder.filter((k) => k !== id);
+      this.podLruOrder.push(id);
+      return existing;
+    }
+    if (!this.texLib || !this.scene3D) return null;
+
+    // Evict oldest inactive pod beyond MAX_CACHED_PODS to cap GPU VRAM & memory footprint
+    while (this.podLruOrder.length >= MAX_CACHED_PODS) {
+      const oldest = this.podLruOrder.find((k) => k !== this.displayedPodId && k !== id);
+      if (!oldest) break;
+      const oldPod = this.pods[oldest];
+      if (oldPod) {
+        this.scene3D.remove(oldPod.group);
+        oldPod.dispose();
+        delete this.pods[oldest];
+      }
+      this.podLruOrder = this.podLruOrder.filter((k) => k !== oldest);
+    }
+
+    const built = this.buildPodById(id, this.texLib);
+    built.group.visible = false;
+    this.scene3D.add(built.group);
+    this.pods[id] = built;
+    this.podLruOrder.push(id);
+    return built;
+  }
+
   private syncPodVisibility(activeId: PodSceneId): void {
+    this.ensurePodBuilt(activeId);
     for (const id of POD_SCENE_IDS) {
       const pod = this.pods[id];
       if (pod) {
@@ -860,7 +895,7 @@ export class SleepVisualEngine {
       return;
     }
 
-    const activePod = this.pods[this.displayedPodId];
+    const activePod = this.ensurePodBuilt(this.displayedPodId);
     if (!activePod) return;
 
     this.syncPodVisibility(this.displayedPodId);
@@ -922,17 +957,17 @@ export class SleepVisualEngine {
   }
 
   private getEffectiveFpsCap(nowMs: number): number {
-    if (this.shouldStopForBlackout()) {
+    if (this.pageHidden || this.shouldStopForBlackout()) {
       return 0;
     }
     const requested = this.state.fpsCap > 0 ? this.state.fpsCap : 60;
 
-    // Tier 3: Eye-safe dim mode -> 15 fps cap
+    // Tier 3: Eye-safe dim mode -> 12 fps cap
     if (this.state.dimming <= 0.25) {
-      return Math.min(requested, 15);
+      return Math.min(requested, 12);
     }
 
-    // Tier 1: Interactive boost (60fps during pointer look/drag, 1.8s spring convergence, or 1.2s eye-blink)
+    // Tier 1: Interactive boost (60fps during pointer look/drag, 1.5s spring convergence, or eye-blink)
     const inInteractiveWindow =
       nowMs - this.lastInteractionMs < INTERACTIVE_BOOST_MS ||
       this.blinkTransitionStartMs !== null ||
@@ -942,8 +977,8 @@ export class SleepVisualEngine {
       return Math.min(requested, 60);
     }
 
-    // Tier 2: Idle vivid repose -> 30 fps (halves idle GPU power while keeping 30s rain/steam/caustics silky)
-    return Math.min(requested, 30);
+    // Tier 2: Idle vivid repose -> 24 fps (cuts idle GPU power >55% while keeping rain/caustics silky)
+    return Math.min(requested, 24);
   }
 
   /**

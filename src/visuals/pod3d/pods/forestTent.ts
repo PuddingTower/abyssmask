@@ -75,14 +75,15 @@ export function buildForestTentPod(texLib: PodPbrTextureLibrary): PodHandle {
     [-0.52, 0.18, -0.56, 0.20]   // Wooden crate contact with tent groundsheet
   ]);
 
-  // PBR Materials
+  // PBR Materials (canvas uses GPU vertex breeze shader for 0% CPU vertex upload!)
   const oliveCanvasMat = makeFabricMaterial(texLib, gi, {
     key: 'tent-canvas',
-    color: 0x1b2418,
-    sheenColor: 0x525842,
+    color: 0x1e281a,
+    sheenColor: 0x5c6449,
     roughness: 0.91,
     repeat: 11,
-    sssWeight: 0.88, // Enables warm 1600K campfire ember back-wall Subsurface Scattering!
+    sssWeight: 0.92,
+    gpuTentBreeze: true,
     side: THREE.DoubleSide
   });
   const groundsheetMat = makeFabricMaterial(texLib, gi, {
@@ -402,10 +403,8 @@ export function buildForestTentPod(texLib: PodPbrTextureLibrary): PodHandle {
     emberStrength: 0.78
   };
 
-  const defaultEye = new THREE.Vector3(-0.28, 0.61, 0.58);
-  const defaultTarget = new THREE.Vector3(0.04, 0.58, -1.08);
-
-  const restPos = canopyGeom.userData.restPositions as Float32Array | undefined;
+  const defaultEye = new THREE.Vector3(-0.24, 0.65, 0.44);
+  const defaultTarget = new THREE.Vector3(0.06, 0.62, -1.08);
 
   return {
     id: 'tent',
@@ -431,23 +430,8 @@ export function buildForestTentPod(texLib: PodPbrTextureLibrary): PodHandle {
 
       evaluatePortalLightFeedback('tent', timeSec, safeDur, weather, state.lowEnergy, feedback);
 
-      // Deterministic +/-2.5 mm periodic breeze billowing on catenary tent canvas (exact 30s closure!)
-      if (restPos && state.dimming > 0.25) {
-        const posAttr = canopyGeom.getAttribute('position') as THREE.BufferAttribute;
-        const arr = posAttr.array as Float32Array;
-        const amp = (0.0014 + 0.0011 * weather); // max +/- 2.5 mm
-        for (let i = 0; i < posAttr.count; i++) {
-          const rx = restPos[i * 3]!;
-          const ry = restPos[i * 3 + 1]!;
-          const rz = restPos[i * 3 + 2]!;
-          // Zero movement at ridge (ry >= 1.34) and floor (ry <= 0.12); soft wave in mid-slope belly
-          const belly = Math.max(0, Math.sin(Math.min(1, Math.max(0, (ry - 0.12) / 1.24)) * Math.PI));
-          const wave = Math.sin(theta * 2.0 + rz * 2.4 + rx * 1.8) * amp * belly;
-          arr[i * 3] = rx + (rx < 0 ? 1 : -1) * wave * 0.7;
-          arr[i * 3 + 1] = ry + wave;
-        }
-        posAttr.needsUpdate = true;
-      }
+      // Zero-CPU GPU vertex shader breeze billowing (exact 30s closure, disabled in dim mode!)
+      gi.uGiTentBreezeAmp.value = state.dimming > 0.25 ? 0.0015 + 0.0012 * weather : 0.0;
 
       // Roll-up / unroll canvas storm door flap & tuck pull-bar right under rolled bundle when open!
       const minFlap = 0.02;

@@ -83,6 +83,7 @@ export interface PodGIUniforms {
   uGiSweepAzimuth: { value: number };
   uGiEmberPos: { value: THREE.Vector3 };
   uGiEmberStrength: { value: number };
+  uGiTentBreezeAmp: { value: number };
 }
 
 export function createPodGIUniforms(mode: 1 | 2 | 3 | 4): PodGIUniforms {
@@ -109,7 +110,8 @@ export function createPodGIUniforms(mode: 1 | 2 | 3 | 4): PodGIUniforms {
     uGiSweepStrength: { value: 0 },
     uGiSweepAzimuth: { value: 0 },
     uGiEmberPos: { value: new THREE.Vector3(0.45, 0.35, -1.85) },
-    uGiEmberStrength: { value: 0 }
+    uGiEmberStrength: { value: 0 },
+    uGiTentBreezeAmp: { value: 0 }
   };
 }
 
@@ -271,32 +273,31 @@ export function createPodPbrTextureLibrary(): PodPbrTextureLibrary {
   }
   const fabricSet = makeNormalAndRoughFromHeight(S, fabricH, 1.85, 0.80, 0.94);
 
-  // 2. Domain-Warped Walnut Wood (growth rings + fine elongated vessel pores, roughness 0.34 - 0.54)
+  // 2. Fine Vertical Oiled American Walnut Wood (subtle natural straight grain, matte satin 0.56 - 0.74)
   const walnutH = new Float32Array(S * S);
   for (let y = 0; y < S; y++) {
     const v = y / S;
     for (let x = 0; x < S; x++) {
       const u = x / S;
-      const warp = periodicNoise(u, v, 4, 2.3) * 0.55 + periodicNoise(u, v, 8, 7.9) * 0.22;
-      const ringPhase = (u * 5.0 + warp * 2.4) * TAU;
-      const ring = 0.5 + 0.5 * Math.sin(ringPhase + 0.28 * Math.sin(ringPhase * 2.0));
-      // Elongated wood pores along v
-      const poreRaw = periodicNoise(u, v * 0.25, 32, 11.4);
-      const pore = poreRaw > 0.72 ? -(poreRaw - 0.72) * 1.4 : 0.0;
-      walnutH[y * S + x] = Math.max(0, Math.min(1, ring * 0.72 + 0.22 + pore));
+      const gentleWarp = periodicNoise(u, v * 0.5, 4, 2.3) * 0.24 + periodicNoise(u, v, 8, 7.9) * 0.08;
+      const fineFiber = 0.5 + 0.5 * Math.sin((u * 14.0 + gentleWarp * 1.15) * TAU);
+      const subtleCathedral = 0.5 + 0.5 * Math.sin((u * 4.0 + gentleWarp * 1.45) * TAU);
+      const poreRaw = periodicNoise(u * 2.0, v * 0.25, 32, 11.4);
+      const pore = poreRaw > 0.74 ? -(poreRaw - 0.74) * 1.1 : 0.0;
+      walnutH[y * S + x] = Math.max(0, Math.min(1, fineFiber * 0.42 + subtleCathedral * 0.36 + 0.22 + pore));
     }
   }
   const walnutSet = makeNormalAndRoughFromHeight(
     S,
     walnutH,
-    1.55,
-    0.34,
-    0.54,
+    0.62,
+    0.56,
+    0.74,
     (h) => {
-      // Rich oiled American walnut sRGB palette (#1C110B -> #462B1B)
-      const r = 0.125 + h * 0.175;
-      const g = 0.075 + h * 0.105;
-      const b = 0.048 + h * 0.064;
+      // Rich matte oiled American walnut sRGB palette (#180F0A -> #362216, zero tiger-stripe glare!)
+      const r = 0.105 + h * 0.125;
+      const g = 0.064 + h * 0.074;
+      const b = 0.042 + h * 0.046;
       return [r, g, b];
     }
   );
@@ -531,6 +532,7 @@ export interface PodMaterialOptions {
   sssWeight?: number;
   sheenBoost?: number;
   giScale?: number;
+  gpuTentBreeze?: boolean;
 }
 
 /**
@@ -545,19 +547,40 @@ export function enhancePodPhysicalMaterial(
   const sssWeight = opts.sssWeight ?? 0.0;
   const sheenBoost = opts.sheenBoost ?? (mat.sheen > 0 ? 0.55 : 0.0);
   const giScale = opts.giScale ?? 1.0;
+  const gpuTentBreeze = Boolean(opts.gpuTentBreeze);
 
-  mat.customProgramCacheKey = () => `abyss-pod-gi-v3-${opts.variantKey}`;
+  mat.customProgramCacheKey = () =>
+    `abyss-pod-gi-v4-${opts.variantKey}${gpuTentBreeze ? '-breeze' : ''}`;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, gi);
     shader.uniforms.uMatSssWeight = { value: sssWeight };
     shader.uniforms.uMatSheenBoost = { value: sheenBoost };
     shader.uniforms.uMatGiScale = { value: giScale };
 
+    const vertHeader = gpuTentBreeze
+      ? `#include <common>
+varying vec3 vPodWorldPos;
+varying vec3 vPodWorldNormal;
+uniform float uGiPhase;
+uniform float uGiTentBreezeAmp;`
+      : `#include <common>
+varying vec3 vPodWorldPos;
+varying vec3 vPodWorldNormal;`;
+
+    const vertDisplace = gpuTentBreeze
+      ? `#include <begin_vertex>
+        if (uGiTentBreezeAmp > 0.00005) {
+          float bBelly = max(0.0, sin(clamp((transformed.y - 0.12) / 1.24, 0.0, 1.0) * 3.14159265));
+          float bTheta = uGiPhase * 6.28318530718;
+          float bWave = sin(bTheta * 2.0 + transformed.z * 2.4 + transformed.x * 1.8) * uGiTentBreezeAmp * bBelly;
+          transformed.x += (transformed.x < 0.0 ? 1.0 : -1.0) * bWave * 0.7;
+          transformed.y += bWave;
+        }`
+      : `#include <begin_vertex>`;
+
     shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>\nvarying vec3 vPodWorldPos;\nvarying vec3 vPodWorldNormal;`
-      )
+      .replace('#include <common>', vertHeader)
+      .replace('#include <begin_vertex>', vertDisplace)
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
@@ -592,6 +615,7 @@ export function makeFabricMaterial(
     repeat?: number;
     normalScale?: number;
     sssWeight?: number;
+    gpuTentBreeze?: boolean;
     side?: THREE.Side;
   }
 ): THREE.MeshPhysicalMaterial {
@@ -626,7 +650,8 @@ export function makeFabricMaterial(
   return enhancePodPhysicalMaterial(mat, gi, {
     variantKey: `fabric-${params.key}`,
     sssWeight: params.sssWeight ?? 0.0,
-    sheenBoost: 0.65
+    sheenBoost: 0.65,
+    gpuTentBreeze: params.gpuTentBreeze
   });
 }
 
@@ -652,12 +677,11 @@ export function makeWalnutMaterial(
     color: new THREE.Color(params?.tint ?? 0xd8c4b4),
     map: cMap,
     normalMap: nMap,
-    normalScale: new THREE.Vector2(0.065, 0.065),
+    normalScale: new THREE.Vector2(0.032, 0.032),
     roughnessMap: rMap,
-    roughness: params?.roughness ?? 0.52,
-    metalness: 0.01,
-    clearcoat: 0.04,
-    clearcoatRoughness: 0.54
+    roughness: params?.roughness ?? 0.68,
+    metalness: 0.0,
+    clearcoat: 0.0
   });
 
   mat.userData.ownedTextures = [cMap, nMap, rMap];

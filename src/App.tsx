@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BellRing,
   Eye,
   EyeOff,
   FastForward,
   Footprints,
+  Leaf,
   Moon,
   Pause,
   Play,
@@ -28,10 +30,13 @@ import {
   type NatureMix,
   type NatureTrackId,
   type PeqBand,
+  type PodSceneId,
   type RoomPropsState,
   type SceneId,
   type SleepScheduleConfig,
-  type SoundPreset
+  type SoundPreset,
+  type VisualControlState,
+  type VisualRenderMode
 } from './types';
 import { AudioEngine } from './audio/AudioEngine';
 import {
@@ -40,20 +45,28 @@ import {
   formatDurationMs,
   resolveNightTimeline
 } from './audio/curveMath';
-import { NATURE_TRACKS } from './audio/natureCatalog';
+import { NATURE_TRACKS, POD_PRESET_MAP } from './audio/natureCatalog';
 import { exportNightAudio } from './audio/offlineExporter';
-import { SleepVisualEngine } from './visuals/SleepVisualEngine';
+import { LowPowerShaderEngine } from './visuals/LowPowerShaderEngine';
 import type { RoomSwitchKey } from './visuals/pod3d/PodMaterialsAndGI';
 import { TimelineCurve } from './components/TimelineCurve';
 import { SpectrumHud } from './components/SpectrumHud';
 import { IpadPreflightDrawer } from './components/IpadPreflightDrawer';
 import { OledBlackoutOverlay } from './components/OledBlackoutOverlay';
+import { WakeAlarmOverlay } from './components/WakeAlarmOverlay';
 
-const STORAGE_KEY = 'abyssmask_v3_1_state';
-const PREV_STORAGE_KEY = 'abyssmask_v3_state';
-const LEGACY_STORAGE_KEY = 'abyssmask_v1_state';
+const STORAGE_KEY = 'abyssmask_v4_state';
+const PREV_STORAGE_KEY = 'abyssmask_v3_1_state';
+const LEGACY_STORAGE_KEY = 'abyssmask_v3_state';
 const VALID_NATURE_IDS = new Set<string>(NATURE_TRACKS.map((t) => t.id));
 const HUD_IDLE_HIDE_MS = 5000;
+
+interface ActiveVisualEngineHandle {
+  setState: (partial: Partial<VisualControlState>) => void;
+  setRoomProps: (partial: Partial<RoomPropsState>) => void;
+  getCompilerLog: () => { ok: boolean; hasWebGL2: boolean };
+  dispose: () => void;
+}
 
 interface PersistedState {
   config?: Partial<SleepScheduleConfig>;
@@ -62,6 +75,8 @@ interface PersistedState {
   natureMix?: Record<string, number>;
   peqBands?: PeqBand[];
   roomProps?: Partial<RoomPropsState>;
+  visualMode?: VisualRenderMode;
+  hasExplicitNatureMix?: boolean;
 }
 
 function sanitizeNatureMix(raw?: Record<string, number>): NatureMix {
@@ -86,13 +101,20 @@ function loadPersisted(): PersistedState {
       window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!prevRaw) return {};
     const parsed = JSON.parse(prevRaw) as PersistedState;
-    // Migrate exact old quiet defaults to standard listening loudness while keeping user customizations.
     if (parsed.config && typeof parsed.config === 'object') {
       const cfg = { ...parsed.config };
       if (cfg.masterVolume === 0.85) cfg.masterVolume = 1.0;
       if (cfg.fallAsleepDb === -6) cfg.fallAsleepDb = 0;
       if (cfg.deepDb === -13) cfg.deepDb = -6;
       parsed.config = cfg;
+    }
+    // Upgrade legacy default layerMix so bespoke pod textures shine cleanly
+    if (
+      parsed.layerMix &&
+      parsed.layerMix.subBed === 1.0 &&
+      parsed.layerMix.organicBed === 0.9
+    ) {
+      parsed.layerMix = { ...DEFAULT_LAYER_MIX };
     }
     return parsed;
   } catch {
@@ -161,7 +183,11 @@ const INITIAL_AUDIO_STATE: AudioRuntimeState = {
   sweepActive: false,
   sweepFreqHz: 63,
   lastError: null,
-  curtainOcclusion: 0
+  curtainOcclusion: 0,
+  alarmRinging: false,
+  alarmIsPreview: false,
+  alarmSnoozeUntilMs: null,
+  auditionScene: null
 };
 
 const INITIAL_EXPORT_PROGRESS: ExportProgress = {
@@ -192,9 +218,14 @@ export default function App() {
     ...DEFAULT_LAYER_MIX,
     ...(persisted.layerMix ?? {})
   });
-  const [natureMix, setNatureMix] = useState<NatureMix>(() =>
-    sanitizeNatureMix(persisted.natureMix)
-  );
+  const [natureMix, setNatureMix] = useState<NatureMix>(() => {
+    const saved = sanitizeNatureMix(persisted.natureMix);
+    if (persisted.hasExplicitNatureMix || Object.keys(saved).length > 0) {
+      return saved;
+    }
+    const initPod = normalizeSceneId(persisted.config?.sleepScene ?? DEFAULT_CONFIG.sleepScene);
+    return { ...POD_PRESET_MAP[initPod].natureMix };
+  });
   const [peqBands, setPeqBands] = useState<PeqBand[]>(
     Array.isArray(persisted.peqBands) && persisted.peqBands.length === 3
       ? persisted.peqBands
@@ -204,12 +235,15 @@ export default function App() {
     ...DEFAULT_ROOM_PROPS,
     ...(persisted.roomProps ?? {})
   }));
+  const [visualMode, setVisualMode] = useState<VisualRenderMode>(
+    persisted.visualMode === 'shader25d' ? 'shader25d' : '3d'
+  );
 
   const [displayMode, setDisplayMode] = useState<DisplayMode>('vivid');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'nature' | 'tuning'>('nature');
   const [sceneEditSlot, setSceneEditSlot] = useState<'sleep' | 'shield'>('sleep');
-  const [previewScene, setPreviewScene] = useState<SceneId>(() =>
+  const [previewScene, setPreviewScene] = useState<PodSceneId>(() =>
     normalizeSceneId(persisted.config?.sleepScene ?? DEFAULT_CONFIG.sleepScene)
   );
   const [hasWebGL2, setHasWebGL2] = useState(true);
@@ -222,7 +256,7 @@ export default function App() {
   const [roomToast, setRoomToast] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const visualRef = useRef<SleepVisualEngine | null>(null);
+  const visualRef = useRef<ActiveVisualEngineHandle | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
   const pulseTimerRef = useRef<number[]>([]);
   const toastTimerRef = useRef<number | null>(null);
@@ -237,7 +271,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setRoomToast(null);
       toastTimerRef.current = null;
-    }, 1800);
+    }, 2400);
   }, []);
 
   const canAutoHideHud =
@@ -245,6 +279,7 @@ export default function App() {
     !drawerOpen &&
     !hudPinned &&
     !audioState.sweepActive &&
+    !audioState.alarmRinging &&
     !exportProgress.active;
 
   const resetHudIdleTimer = useCallback(() => {
@@ -260,7 +295,6 @@ export default function App() {
     }, HUD_IDLE_HIDE_MS);
   }, [canAutoHideHud]);
 
-  // Arm/disarm 5s immersive auto-hide timer whenever pinning/drawer/modal state changes
   useEffect(() => {
     if (!canAutoHideHud) {
       setHudImmersive(false);
@@ -285,6 +319,14 @@ export default function App() {
     };
   }, [canAutoHideHud]);
 
+  // Auto-wake display from OLED blackout / dim whenever continuous morning alarm starts ringing!
+  useEffect(() => {
+    if (audioState.alarmRinging) {
+      if (displayMode === 'blackout') setDisplayMode('vivid');
+      setHudImmersive(false);
+    }
+  }, [audioState.alarmRinging, displayMode]);
+
   // Persist user preferences locally (zero backend)
   useEffect(() => {
     try {
@@ -294,15 +336,17 @@ export default function App() {
         layerMix,
         natureMix,
         peqBands,
-        roomProps
+        roomProps,
+        visualMode,
+        hasExplicitNatureMix: true
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore quota errors in private browsing
     }
-  }, [config, hardwareProfile, layerMix, natureMix, peqBands, roomProps]);
+  }, [config, hardwareProfile, layerMix, natureMix, peqBands, roomProps, visualMode]);
 
-  // Minute-aligned wall clock refresh (zero 1Hz React tree reconciliation overhead)
+  // Minute-aligned wall clock refresh
   useEffect(() => {
     let intervalId: number | null = null;
     const msUntilNextMinute = 60_000 - (Date.now() % 60_000) + 50;
@@ -316,48 +360,88 @@ export default function App() {
     };
   }, []);
 
-  // Initialize Three.js WebGL2 3D Sleep Pod Engine
+  // Initialize Visual Engine: lazily load Three.js 3D Engine OR ultra-lightweight 2.5D Shader Engine!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let cancelled = false;
+    let mountedEngine: ActiveVisualEngineHandle | null = null;
 
-    const engine = new SleepVisualEngine(canvas, {
-      scene: previewScene,
-      secondaryScene: config.shieldScene,
-      morphMix: 0,
-      dimming: 1.0,
-      fpsCap: 60,
-      loopDurationSec: 30,
-      roomProps: roomProps,
-      onRoomPropsChange: (nextProps, changedKey) => {
-        setRoomProps(nextProps);
-        if (changedKey === 'curtain') {
-          audioRef.current?.setOcclusion(nextProps.curtainClose);
-        } else if (changedKey === 'weather') {
-          audioRef.current?.setWeatherIntensity(nextProps.weatherIntensity);
+    const initVisual = async () => {
+      if (visualMode === 'shader25d') {
+        const engine = new LowPowerShaderEngine(canvas, {
+          scene: previewScene,
+          secondaryScene: config.shieldScene,
+          morphMix: 0,
+          dimming: displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 0.06 : 1.0,
+          fpsCap: displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 10 : 20,
+          loopDurationSec: 30,
+          roomProps,
+          onBlankCanvasTap: () => {
+            if (idleTimerRef.current !== null) {
+              window.clearTimeout(idleTimerRef.current);
+              idleTimerRef.current = null;
+            }
+            setHudImmersive((prev) => !prev);
+          }
+        });
+        if (cancelled) {
+          engine.dispose();
+          return;
         }
-        showToast(formatSwitchToast(nextProps, changedKey));
-      },
-      onBlankCanvasTap: () => {
-        if (idleTimerRef.current !== null) {
-          window.clearTimeout(idleTimerRef.current);
-          idleTimerRef.current = null;
+        mountedEngine = engine;
+        visualRef.current = engine;
+        const log = engine.getCompilerLog();
+        setHasWebGL2(log.hasWebGL2 && log.ok);
+      } else {
+        const { SleepVisualEngine } = await import('./visuals/SleepVisualEngine');
+        if (cancelled || !canvasRef.current) return;
+        const engine = new SleepVisualEngine(canvasRef.current, {
+          scene: previewScene,
+          secondaryScene: config.shieldScene,
+          morphMix: 0,
+          dimming: displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 0.06 : 1.0,
+          fpsCap: displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 12 : 60,
+          loopDurationSec: 30,
+          roomProps,
+          onRoomPropsChange: (nextProps, changedKey) => {
+            setRoomProps(nextProps);
+            if (changedKey === 'curtain') {
+              audioRef.current?.setOcclusion(nextProps.curtainClose);
+            } else if (changedKey === 'weather') {
+              audioRef.current?.setWeatherIntensity(nextProps.weatherIntensity);
+            }
+            showToast(formatSwitchToast(nextProps, changedKey));
+          },
+          onBlankCanvasTap: () => {
+            if (idleTimerRef.current !== null) {
+              window.clearTimeout(idleTimerRef.current);
+              idleTimerRef.current = null;
+            }
+            setHudImmersive((prev) => !prev);
+          }
+        });
+        if (cancelled) {
+          engine.dispose();
+          return;
         }
-        setHudImmersive((prev) => !prev);
-      },
-      onInteraction: () => {
-        // Keep current HUD state untouched when orbiting or toggling 3D switches
+        mountedEngine = engine;
+        visualRef.current = engine;
+        const log = engine.getCompilerLog();
+        setHasWebGL2(log.hasWebGL2 && log.ok);
       }
-    });
-    visualRef.current = engine;
-    const log = engine.getCompilerLog();
-    setHasWebGL2(log.hasWebGL2 && log.ok);
+    };
+
+    void initVisual();
 
     return () => {
-      engine.dispose();
-      visualRef.current = null;
+      cancelled = true;
+      mountedEngine?.dispose();
+      if (visualRef.current === mountedEngine) {
+        visualRef.current = null;
+      }
     };
-  }, []);
+  }, [visualMode]);
 
   // When waking HUD via blank tap, re-arm 5s idle timer
   useEffect(() => {
@@ -372,13 +456,14 @@ export default function App() {
     }
   }, [hudImmersive, canAutoHideHud]);
 
-  // Initialize 3A Pure-Code Audio Engine
+  // Initialize Pure-Code Physical Audio Engine
   useEffect(() => {
     const engine = new AudioEngine({
       onStateChange: (next) => setAudioState(next)
     });
     engine.setOcclusion(roomProps.curtainClose);
     engine.setWeatherIntensity(roomProps.weatherIntensity);
+    engine.setNatureMix(natureMix);
     audioRef.current = engine;
     return () => {
       pulseTimerRef.current.forEach((t) => window.clearTimeout(t));
@@ -388,7 +473,6 @@ export default function App() {
     };
   }, []);
 
-  // Preview timeline when stopped so the curve is always alive & editable
   const staticResolved = useMemo(() => {
     return resolveNightTimeline(makeInitialPreviewStart(config.sleepTime), config);
   }, [config]);
@@ -405,17 +489,54 @@ export default function App() {
       ? formatClockTime(audioState.timeline.wallMs)
       : formatClockTime(nowClockMs);
 
-  // Sync visual engine with display mode, stage, morph and energy (single source of truth!)
+  const effectiveDisplayScene: PodSceneId = useMemo(() => {
+    if (audioState.auditionScene) return audioState.auditionScene;
+    if (audioState.isPlaying && audioState.timeline) {
+      return normalizeSceneId(
+        audioState.timeline.morphMix >= 0.5 ? config.shieldScene : config.sleepScene
+      );
+    }
+    return previewScene;
+  }, [
+    audioState.auditionScene,
+    audioState.isPlaying,
+    audioState.timeline,
+    config.shieldScene,
+    config.sleepScene,
+    previewScene
+  ]);
+
+  // Sync visual engine with display mode, stage, morph, audition, and energy
   useEffect(() => {
     const visual = visualRef.current;
     if (!visual) return;
 
     const dimming = displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 0.06 : 1.0;
-    const fpsCap = displayMode === 'blackout' ? 0 : displayMode === 'dim' ? 15 : 60;
+    const fpsCap =
+      displayMode === 'blackout'
+        ? 0
+        : displayMode === 'dim'
+          ? visualMode === 'shader25d'
+            ? 10
+            : 12
+          : visualMode === 'shader25d'
+            ? 20
+            : 60;
     const stage = audioState.isPlaying && audioState.timeline ? audioState.timeline.stage : 'idle';
 
-    // Always follow sleepScene -> shieldScene across ALL playing stages (fixes GemLatch Visual MAJOR-1!)
-    if (audioState.isPlaying && audioState.timeline) {
+    if (audioState.auditionScene) {
+      visual.setState({
+        scene: audioState.auditionScene,
+        secondaryScene: audioState.auditionScene,
+        morphMix: 0,
+        dimming,
+        fpsCap,
+        lowEnergy: audioState.lowBandEnergy,
+        midEnergy: audioState.midBandEnergy,
+        stage,
+        roomProps
+      });
+    } else if (audioState.isPlaying && audioState.timeline) {
       visual.setState({
         scene: config.sleepScene,
         secondaryScene: config.shieldScene,
@@ -424,7 +545,8 @@ export default function App() {
         fpsCap,
         lowEnergy: audioState.lowBandEnergy,
         midEnergy: audioState.midBandEnergy,
-        stage
+        stage,
+        roomProps
       });
     } else {
       visual.setState({
@@ -435,18 +557,22 @@ export default function App() {
         fpsCap,
         lowEnergy: 0.14,
         midEnergy: 0.1,
-        stage
+        stage,
+        roomProps
       });
     }
   }, [
+    visualMode,
     displayMode,
     previewScene,
     config.sleepScene,
     config.shieldScene,
+    audioState.auditionScene,
     audioState.isPlaying,
     audioState.timeline,
     audioState.lowBandEnergy,
-    audioState.midBandEnergy
+    audioState.midBandEnergy,
+    roomProps
   ]);
 
   // Sync diegetic 1900K bedside micro-clock & stage label into 3D pods
@@ -460,7 +586,13 @@ export default function App() {
       clockText: nextClock,
       stageTag
     });
-  }, [clockDisplay, roomProps.clockMode, audioState.isPlaying, activeEval.stageLabel, activeEval.remainingMs]);
+  }, [
+    clockDisplay,
+    roomProps.clockMode,
+    audioState.isPlaying,
+    activeEval.stageLabel,
+    activeEval.remainingMs
+  ]);
 
   const handleConfigChange = useCallback((patch: Partial<SleepScheduleConfig>) => {
     setConfig((prev) => {
@@ -508,17 +640,27 @@ export default function App() {
         sleepScene: sleepPod,
         shieldScene: shieldPod
       };
+      const nextRoom: RoomPropsState = {
+        ...roomProps,
+        lampLevel: preset.defaultLampLevel,
+        weatherIntensity: preset.defaultWeatherIntensity
+      };
       setConfig(nextConfig);
+      setSceneEditSlot('sleep');
       setPreviewScene(sleepPod);
-      setNatureMix(preset.natureMix);
+      setNatureMix({ ...preset.natureMix });
+      setRoomProps(nextRoom);
+      audioRef.current?.setAuditionScene(null);
       audioRef.current?.updateConfig(nextConfig);
       audioRef.current?.setNatureMix(preset.natureMix);
-      audioRef.current?.setOcclusion(roomProps.curtainClose);
+      audioRef.current?.setWeatherIntensity(nextRoom.weatherIntensity);
+      audioRef.current?.setOcclusion(nextRoom.curtainClose);
+      showToast(`${preset.name} · ${preset.signatureTags.slice(0, 3).join(' + ')}`);
       if (!audioState.isPlaying && audioRef.current) {
         await audioRef.current.start(nextConfig, hardwareProfile, layerMix, peqBands);
       }
     },
-    [audioState.isPlaying, config, hardwareProfile, layerMix, peqBands, roomProps.curtainClose]
+    [audioState.isPlaying, config, hardwareProfile, layerMix, peqBands, roomProps, showToast]
   );
 
   const handleClearNature = useCallback(() => {
@@ -537,15 +679,27 @@ export default function App() {
     if (audioState.isPlaying) {
       await engine.stop();
     } else {
+      engine.setAuditionScene(null);
       engine.setNatureMix(natureMix);
       engine.setOcclusion(roomProps.curtainClose);
+      engine.setWeatherIntensity(roomProps.weatherIntensity);
       await engine.start(config, hardwareProfile, layerMix, peqBands);
     }
-  }, [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]);
+  }, [
+    audioState.isPlaying,
+    config,
+    hardwareProfile,
+    layerMix,
+    natureMix,
+    peqBands,
+    roomProps.curtainClose,
+    roomProps.weatherIntensity
+  ]);
 
   const handleToggleWarp = useCallback(async () => {
     const engine = audioRef.current;
     if (!engine) return;
+    engine.setAuditionScene(null);
     if (!audioState.isPlaying) {
       engine.setNatureMix(natureMix);
       engine.setOcclusion(roomProps.curtainClose);
@@ -554,12 +708,22 @@ export default function App() {
     } else {
       engine.setTimeWarp(!audioState.timeWarpActive, 30);
     }
-  }, [audioState.isPlaying, audioState.timeWarpActive, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]);
+  }, [
+    audioState.isPlaying,
+    audioState.timeWarpActive,
+    config,
+    hardwareProfile,
+    layerMix,
+    natureMix,
+    peqBands,
+    roomProps.curtainClose
+  ]);
 
   const handleScrub = useCallback(
     async (p01: number) => {
       const engine = audioRef.current;
       if (!engine) return;
+      engine.setAuditionScene(null);
       if (!audioState.isPlaying) {
         engine.setNatureMix(natureMix);
         engine.setOcclusion(roomProps.curtainClose);
@@ -571,7 +735,6 @@ export default function App() {
     [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose]
   );
 
-  // Deterministic footstep impulse (fixes GemLatch Visual MINOR-2: zero competing rAF loops!)
   const emitFootstepPulse = useCallback(() => {
     impulseStartRef.current = performance.now() / 1000;
     visualRef.current?.setState({
@@ -600,20 +763,63 @@ export default function App() {
         setFootstepHint(false);
       }, 2100)
     ];
-  }, [audioState.isPlaying, config, hardwareProfile, layerMix, natureMix, peqBands, roomProps.curtainClose, emitFootstepPulse]);
+  }, [
+    audioState.isPlaying,
+    config,
+    hardwareProfile,
+    layerMix,
+    natureMix,
+    peqBands,
+    roomProps.curtainClose,
+    emitFootstepPulse
+  ]);
 
+  // Direct bespoke acoustic + visual binding whenever any of the 4 flagship pods is clicked!
   const handleSceneChip = useCallback(
     (sceneId: SceneId) => {
       const podId = normalizeSceneId(sceneId);
+      const preset = POD_PRESET_MAP[podId];
       setPreviewScene(podId);
+
+      // Apply full bespoke soundscape recipe + tailored lighting/weather mood immediately!
+      const nextNature = { ...preset.natureMix };
+      setNatureMix(nextNature);
+      setRoomProps((prev) => ({
+        ...prev,
+        lampLevel: preset.defaultLampLevel,
+        weatherIntensity: preset.defaultWeatherIntensity
+      }));
+      audioRef.current?.setNatureMix(nextNature);
+      audioRef.current?.setWeatherIntensity(preset.defaultWeatherIntensity);
+
       if (sceneEditSlot === 'sleep') {
         handleConfigChange({ sleepScene: podId });
+        audioRef.current?.setAuditionScene(null);
+        showToast(`${preset.name} · ${preset.signatureTags.slice(0, 3).join(' + ')}`);
       } else {
         handleConfigChange({ shieldScene: podId });
+        if (audioState.isPlaying) {
+          audioRef.current?.setAuditionScene(podId);
+          showToast(`试听抗震舱：${preset.name} · 切回「入睡舱」恢复曲线`);
+        } else {
+          showToast(`抗震舱已设：${preset.name} · ${preset.signatureTags.slice(0, 2).join(' + ')}`);
+        }
       }
     },
-    [sceneEditSlot, handleConfigChange]
+    [audioState.isPlaying, handleConfigChange, sceneEditSlot, showToast]
   );
+
+  const handleToggleVisualMode = useCallback(() => {
+    setVisualMode((prev) => {
+      const next: VisualRenderMode = prev === '3d' ? 'shader25d' : '3d';
+      showToast(
+        next === 'shader25d'
+          ? '已开启低功耗 2.5D Shader 模式（单 Pass 20fps · 释放 3D 显存）'
+          : '已切换 3D 交互睡眠舱（支持拖屏环视与实体开关）'
+      );
+      return next;
+    });
+  }, [showToast]);
 
   const handleImportStem = useCallback(async (file: File) => {
     try {
@@ -641,20 +847,47 @@ export default function App() {
         onProgress: (p) => setExportProgress(p)
       });
     },
-    [config, hardwareProfile, layerMix, peqBands, natureMix, roomProps.curtainClose, roomProps.weatherIntensity]
+    [
+      config,
+      hardwareProfile,
+      layerMix,
+      peqBands,
+      natureMix,
+      roomProps.curtainClose,
+      roomProps.weatherIntensity
+    ]
   );
 
   const getFrequencyData = useCallback((target: Uint8Array) => {
     return audioRef.current?.getFrequencyData(target) ?? false;
   }, []);
 
+  const getFrequencyBinCount = useCallback(() => {
+    return audioRef.current?.getFrequencyBinCount() ?? 2048;
+  }, []);
+
+  const handleDismissAlarm = useCallback(() => {
+    audioRef.current?.stopAlarm();
+    showToast('唤醒闹钟已关闭');
+  }, [showToast]);
+
+  const handleSnoozeAlarm = useCallback(
+    (minutes: number) => {
+      audioRef.current?.snoozeAlarm(minutes);
+      showToast(`已贪睡 ${minutes} 分钟 · 护盾持续运行，到点再次持续响铃`);
+    },
+    [showToast]
+  );
+
   const slopeOk = activeEval.peakSlopeDbPerMin <= 0.5;
   const activeNatureCount = Object.values(natureMix).filter((v) => (v ?? 0) > 0.01).length;
+  const activeSceneMeta = SCENE_CATALOG[effectiveDisplayScene];
+  const spectrumVisible = !hudImmersive && displayMode !== 'blackout';
 
   return (
     <div className="app-shell">
       {hasWebGL2 ? (
-        <canvas ref={canvasRef} className="visual-canvas" />
+        <canvas key={visualMode} ref={canvasRef} className="visual-canvas" />
       ) : (
         <div className="visual-fallback" />
       )}
@@ -681,7 +914,9 @@ export default function App() {
         <header
           className="top-bar hud-interactive"
           onPointerDown={resetHudIdleTimer}
-          onPointerMove={(e) => { if (e.buttons > 0) resetHudIdleTimer(); }}
+          onPointerMove={(e) => {
+            if (e.buttons > 0) resetHudIdleTimer();
+          }}
         >
           <div className="brand-group">
             <span className={`brand-dot ${audioState.isPlaying ? '' : 'idle'}`} />
@@ -689,7 +924,15 @@ export default function App() {
               静界 <span>AbyssMask</span>
             </div>
             <div className="stage-pill">
-              <strong>{audioState.isPlaying ? activeEval.stageLabel : '待命 · 四阶段护盾就绪'}</strong>
+              <strong>
+                {audioState.alarmSnoozeUntilMs
+                  ? `贪睡中 · ${formatClockTime(audioState.alarmSnoozeUntilMs)} 再响`
+                  : audioState.auditionScene
+                    ? `试听抗震舱 · ${SCENE_CATALOG[audioState.auditionScene].name}`
+                    : audioState.isPlaying
+                      ? activeEval.stageLabel
+                      : '待命 · 四阶段护盾就绪'}
+              </strong>
               <span>
                 {hardwareProfile === 'ipad-speakers'
                   ? 'iPad M5 扬声器'
@@ -703,12 +946,26 @@ export default function App() {
           <div className="top-actions">
             <button
               type="button"
+              className={`pill-btn ${visualMode === 'shader25d' ? 'eco-active' : ''}`}
+              onClick={handleToggleVisualMode}
+              title={
+                visualMode === 'shader25d'
+                  ? '当前为低功耗 2.5D 纯 Shader 模式（点击切回 3D 交互睡眠舱）'
+                  : '切换至低功耗 2.5D 纯代码 Shader 模式，显著降低 GPU 与电量消耗'
+              }
+            >
+              <Leaf size={16} />
+              {visualMode === 'shader25d' ? '低功耗 2.5D 已开' : '低功耗模式'}
+            </button>
+
+            <button
+              type="button"
               className={`pill-btn ${activeNatureCount > 0 ? 'teal-active' : ''}`}
               onClick={() => {
                 setDrawerTab('nature');
                 setDrawerOpen(true);
               }}
-              title="100% 纯代码实时演算 9 路持续物理声景与 6 套 VRChat 睡眠舱预设"
+              title="100% 纯代码实时演算 9 路独立物理声轨与 4 大定制睡眠舱预设"
             >
               <Waves size={16} />
               物理声景{activeNatureCount > 0 ? ` (${activeNatureCount})` : ''}
@@ -781,8 +1038,10 @@ export default function App() {
             {audioState.timeWarpActive
               ? '30 秒整夜极速试听中 · 拖动下方曲线可跳转任意阶段'
               : audioState.isPlaying
-                ? `距唤醒 ${formatDurationMs(activeEval.remainingMs)} · 轻点舱内灯具/窗帘/微钟交互`
-                : `楼上预计 ${config.morningNoiseTime} 活动 · 提前 ${Math.round(activeResolved.effectiveRampMin)} 分钟无感脱敏 · 5 秒无操作纯享 3D 舱`}
+                ? visualMode === 'shader25d'
+                  ? `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 低功耗 2.5D 护眠运行中`
+                  : `距持续唤醒 ${formatDurationMs(activeEval.remainingMs)} · 轻点舱内灯具/窗帘/微钟交互`
+                : `楼上预计 ${config.morningNoiseTime} 活动 · 提前 ${Math.round(activeResolved.effectiveRampMin)} 分钟无感脱敏 · ${config.alarmEnabled ? `${config.alarmTime} 持续响铃唤醒` : '闹钟已关'}`}
           </div>
           <div className="live-metrics-row">
             <span className="metric-chip">
@@ -795,7 +1054,7 @@ export default function App() {
               ISO226 压高频 {activeEval.highShelfDb.toFixed(1)} dB
             </span>
             <span className="metric-chip">
-              遮光隔音 {Math.round(roomProps.curtainClose * 100)}%
+              {visualMode === 'shader25d' ? '低功耗 2.5D · 20fps' : `遮光隔音 ${Math.round(roomProps.curtainClose * 100)}%`}
             </span>
           </div>
         </section>
@@ -804,14 +1063,14 @@ export default function App() {
         <footer
           className="dock hud-interactive"
           onPointerDown={resetHudIdleTimer}
-          onPointerMove={(e) => { if (e.buttons > 0) resetHudIdleTimer(); }}
+          onPointerMove={(e) => {
+            if (e.buttons > 0) resetHudIdleTimer();
+          }}
           onInput={resetHudIdleTimer}
         >
           <div className="glass-card timeline-card">
             <div className="card-head">
-              <div className="card-title">
-                四阶段脱敏曲线（五次 S 型）
-              </div>
+              <div className="card-title">四阶段脱敏曲线（五次 S 型）</div>
               <div className="timeline-meta">
                 <span>均值 {activeEval.avgSlopeDbPerMin.toFixed(2)} dB/min</span>
                 <span>LPF {Math.round(activeEval.newLpfHz)} Hz</span>
@@ -853,7 +1112,8 @@ export default function App() {
                 />
               </label>
               <label className="time-field">
-                唤醒闹钟
+                <BellRing size={13} style={{ color: config.alarmEnabled ? '#d98a3c' : 'inherit' }} />
+                持续唤醒
                 <input
                   type="time"
                   value={config.alarmTime}
@@ -897,8 +1157,10 @@ export default function App() {
                   className={`mini-btn ${sceneEditSlot === 'sleep' ? 'active' : ''}`}
                   style={{ minHeight: 30 }}
                   onClick={() => {
+                    const sleepPod = normalizeSceneId(config.sleepScene);
                     setSceneEditSlot('sleep');
-                    setPreviewScene(normalizeSceneId(config.sleepScene));
+                    setPreviewScene(sleepPod);
+                    audioRef.current?.setAuditionScene(null);
                   }}
                 >
                   入睡舱：{SCENE_CATALOG[config.sleepScene].name}
@@ -908,8 +1170,12 @@ export default function App() {
                   className={`mini-btn ${sceneEditSlot === 'shield' ? 'active' : ''}`}
                   style={{ minHeight: 30 }}
                   onClick={() => {
+                    const shieldPod = normalizeSceneId(config.shieldScene);
                     setSceneEditSlot('shield');
-                    setPreviewScene(normalizeSceneId(config.shieldScene));
+                    setPreviewScene(shieldPod);
+                    if (audioState.isPlaying) {
+                      audioRef.current?.setAuditionScene(shieldPod);
+                    }
                   }}
                 >
                   抗震舱：{SCENE_CATALOG[config.shieldScene].name}
@@ -939,8 +1205,12 @@ export default function App() {
 
             <SpectrumHud
               sampleRate={audioState.sampleRate}
-              isPlaying={audioState.isPlaying}
+              isPlaying={audioState.isPlaying || audioState.alarmRinging}
+              isVisible={spectrumVisible}
+              accentHex={activeSceneMeta.accentHex}
+              footstepActive={footstepHint}
               getFrequencyData={getFrequencyData}
+              getFrequencyBinCount={getFrequencyBinCount}
             />
           </div>
         </footer>
@@ -950,6 +1220,8 @@ export default function App() {
         open={drawerOpen}
         initialTab={drawerTab}
         onClose={() => setDrawerOpen(false)}
+        activePodId={effectiveDisplayScene}
+        visualMode={visualMode}
         config={config}
         hardwareProfile={hardwareProfile}
         layerMix={layerMix}
@@ -969,14 +1241,23 @@ export default function App() {
         onImportStem={handleImportStem}
         onClearStem={() => audioRef.current?.clearCustomStem()}
         onExport={handleExport}
-        onAlarmPreview={() => audioRef.current?.triggerAlarmPreview()}
+        onAlarmPreview={() => audioRef.current?.toggleAlarmPreview()}
       />
 
       <OledBlackoutOverlay
-        visible={displayMode === 'blackout'}
+        visible={displayMode === 'blackout' && !audioState.alarmRinging}
         clockText={clockDisplay}
         stageLabel={audioState.isPlaying ? activeEval.stageLabel : 'OLED 纯黑待命'}
         onExit={() => setDisplayMode('vivid')}
+      />
+
+      <WakeAlarmOverlay
+        visible={audioState.alarmRinging}
+        isPreview={audioState.alarmIsPreview}
+        clockText={clockDisplay}
+        sceneName={activeSceneMeta.name}
+        onDismiss={handleDismissAlarm}
+        onSnooze={handleSnoozeAlarm}
       />
     </div>
   );

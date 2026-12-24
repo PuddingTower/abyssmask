@@ -17,7 +17,14 @@ export default defineConfig({
   build: {
     target: 'es2022',
     outDir: 'dist',
-    assetsInlineLimit: 4096
+    assetsInlineLimit: 4096,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'three-vendor': ['three']
+        }
+      }
+    }
   },
   worker: {
     format: 'es'

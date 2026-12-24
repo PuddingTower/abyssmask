@@ -18,10 +18,11 @@ const QUEUE_SLOTS = 12;
 /**
  * 25m Rail Dual-Bogie Kinematic Sleeper Train (`train` Pod Scene & `sleeper-train` Nature Track):
  * - Cruise velocity O-U slow grade drift across 61-85 km/h (16.94 - 23.61 m/s).
- * - Exact 25m rail-joint 4-beat cadence (`da-dum ... da-dum`) with per-joint randomized gap width,
- *   pillow/foot dual-bogie micro-panning, and heavy sleeper-berth suspension LPF (< 165-680 Hz).
- * - Continuous wheel-rail rolling low-frequency bed (48-175 Hz) + 0.82 Hz air-spring coach sway.
- * - Ultra-rare distant-track passing-train Doppler airflow sweep strictly lowpassed < 340 Hz.
+ * - Unmistakable 25m rail-joint 4-beat cadence (`da-dum ... da-dum`) with bogie spring (66Hz),
+ *   steel bolster (136Hz), walnut floor resonance (280Hz), and damped rail-seam click (510Hz).
+ * - Continuous wheel-rail rolling bed (48-175 Hz) + 0.82 Hz air-spring cradle sway & soft
+ *   walnut paneling micro-flex + occasional viaduct/tunnel cavity resonance swell.
+ * - Rare distant-track passing-train Doppler airflow sweep strictly lowpassed < 340 Hz.
  */
 export class SleeperTrainModule {
   private readonly sr: number;
@@ -39,21 +40,24 @@ export class SleeperTrainModule {
   private readonly qPanR: Float32Array;
   private readonly qActive: Uint8Array;
 
-  // Bogie suspension modal resonators + berth floor lowpass (165-680 Hz)
-  private readonly springModeL = new CytomicSvf();  // 68 Hz coil spring
+  // Bogie suspension modal resonators + berth floor lowpass (185-760 Hz)
+  private readonly springModeL = new CytomicSvf();  // 66 Hz coil spring
   private readonly springModeR = new CytomicSvf();
-  private readonly bolsterModeL = new CytomicSvf(); // 138 Hz steel bolster
+  private readonly bolsterModeL = new CytomicSvf(); // 136 Hz steel bolster
   private readonly bolsterModeR = new CytomicSvf();
-  private readonly timberModeL = new CytomicSvf();  // 285 Hz walnut berth floor
+  private readonly timberModeL = new CytomicSvf();  // 282 Hz walnut berth floor
   private readonly timberModeR = new CytomicSvf();
+  private readonly seamClickL = new CytomicSvf();   // 510 Hz cushioned steel rail seam
+  private readonly seamClickR = new CytomicSvf();
   private readonly berthLpfL = new CytomicSvf();
   private readonly berthLpfR = new CytomicSvf();
 
-  // Continuous wheel-rail rolling bed (48-175 Hz) + interior cabin hush
+  // Continuous wheel-rail rolling bed (48-175 Hz) + viaduct/tunnel resonance cavity
   private readonly rollHp = new CytomicSvf();
   private readonly rollLp = new CytomicSvf();
   private readonly railSheenLpL = new CytomicSvf();
   private readonly railSheenLpR = new CytomicSvf();
+  private readonly tunnelMode = new CytomicSvf();
 
   // Rare passing-train Doppler sweep (< 340 Hz LPF)
   private readonly passBp = new CytomicSvf();
@@ -63,6 +67,11 @@ export class SleeperTrainModule {
   private passCountdownSamples: number;
   private passStartRight = false;
 
+  // Occasional hillside tunnel / viaduct acoustic enclosure swell
+  private tunnelPhase = 0;
+  private tunnelDurSamples = 1;
+  private tunnelCountdownSamples: number;
+
   // Soft-attack impulse envelopes for left/right bogie suspension excitation
   private hitTargetL = 0;
   private hitEnvL = 0;
@@ -71,8 +80,8 @@ export class SleeperTrainModule {
   private readonly hitAttackAlpha: number;
   private readonly hitDecayMult: number;
 
-  private speedMps = 20.2; // ~72.7 km/h
-  private railPosMeters = 18.5; // Start near first joint for immediate tactile realism
+  private speedMps = 20.5; // ~73.8 km/h
+  private railPosMeters = 23.2; // First 4-beat cadence lands within ~0.1s of play!
   private swaySin = 0;
   private swayCos = 1;
   private readonly swayEps: number;
@@ -87,8 +96,7 @@ export class SleeperTrainModule {
     this.hitNoise = new PinkBrownCore(seed ^ 0xabcdef01);
     this.passNoise = new PinkBrownCore(seed ^ 0x10fedcba);
 
-    // Grade drift tau = 45s across 61..85 km/h (mean 73 km/h = 20.28 m/s)
-    this.speedOu = new OuDrift(seed ^ 0x7373, 73.0, 45.0, 5.2, 61.0, 85.0);
+    this.speedOu = new OuDrift(seed ^ 0x7373, 74.0, 45.0, 5.2, 61.0, 85.0);
 
     this.qCountdown = new Int32Array(QUEUE_SLOTS);
     this.qAmp = new Float32Array(QUEUE_SLOTS);
@@ -96,28 +104,32 @@ export class SleeperTrainModule {
     this.qPanR = new Float32Array(QUEUE_SLOTS);
     this.qActive = new Uint8Array(QUEUE_SLOTS);
 
-    this.springModeL.setBandpassNorm(68, 3.0, this.sr);
-    this.springModeR.setBandpassNorm(69, 3.0, this.sr);
-    this.bolsterModeL.setBandpassNorm(138, 2.5, this.sr);
-    this.bolsterModeR.setBandpassNorm(141, 2.5, this.sr);
-    this.timberModeL.setBandpassNorm(290, 1.75, this.sr);
-    this.timberModeR.setBandpassNorm(298, 1.75, this.sr);
+    this.springModeL.setBandpassNorm(66, 3.2, this.sr);
+    this.springModeR.setBandpassNorm(68, 3.2, this.sr);
+    this.bolsterModeL.setBandpassNorm(136, 2.7, this.sr);
+    this.bolsterModeR.setBandpassNorm(140, 2.7, this.sr);
+    this.timberModeL.setBandpassNorm(282, 1.9, this.sr);
+    this.timberModeR.setBandpassNorm(292, 1.9, this.sr);
+    this.seamClickL.setBandpassNorm(505, 2.2, this.sr);
+    this.seamClickR.setBandpassNorm(520, 2.2, this.sr);
 
-    this.berthLpfL.setLowpass(460, INV_SQRT2, this.sr);
-    this.berthLpfR.setLowpass(460, INV_SQRT2, this.sr);
+    this.berthLpfL.setLowpass(560, INV_SQRT2, this.sr);
+    this.berthLpfR.setLowpass(560, INV_SQRT2, this.sr);
 
     this.rollHp.setHighpass(46, INV_SQRT2, this.sr);
     this.rollLp.setLowpass(172, INV_SQRT2, this.sr);
-    this.railSheenLpL.setLowpass(540, 0.68, this.sr);
-    this.railSheenLpR.setLowpass(540, 0.68, this.sr);
+    this.railSheenLpL.setLowpass(560, 0.68, this.sr);
+    this.railSheenLpR.setLowpass(560, 0.68, this.sr);
+    this.tunnelMode.setBandpassNorm(148, 2.0, this.sr);
 
     this.passBp.setBandpassNorm(210, 1.6, this.sr);
     this.passLpf.setLowpass(340, INV_SQRT2, this.sr);
-    this.passCountdownSamples = Math.floor(this.rng.nextRange(48, 115) * this.sr);
+    this.passCountdownSamples = Math.floor(this.rng.nextRange(38, 92) * this.sr);
+    this.tunnelCountdownSamples = Math.floor(this.rng.nextRange(24, 48) * this.sr);
 
-    // 4.5 ms cushioned berth attack, 42 ms mechanical excitation pulse
-    this.hitAttackAlpha = 1 - Math.exp(-1 / (0.0045 * this.sr));
-    this.hitDecayMult = Math.exp(-1 / (0.042 * this.sr));
+    // 4.0 ms cushioned berth attack, 46 ms mechanical excitation pulse
+    this.hitAttackAlpha = 1 - Math.exp(-1 / (0.0040 * this.sr));
+    this.hitDecayMult = Math.exp(-1 / (0.046 * this.sr));
     this.swayEps = 2 * Math.sin((Math.PI * 0.82) / this.sr);
   }
 
@@ -133,15 +145,20 @@ export class SleeperTrainModule {
     this.bolsterModeR.reset();
     this.timberModeL.reset();
     this.timberModeR.reset();
+    this.seamClickL.reset();
+    this.seamClickR.reset();
     this.berthLpfL.reset();
     this.berthLpfR.reset();
     this.rollHp.reset();
     this.rollLp.reset();
     this.railSheenLpL.reset();
     this.railSheenLpR.reset();
+    this.tunnelMode.reset();
     this.passBp.reset();
     this.passLpf.reset();
     this.passPhase = 0;
+    this.tunnelPhase = 0;
+    this.railPosMeters = 23.0;
   }
 
   public updateControl(dtSec: number, deepSleepFactor01: number): void {
@@ -149,12 +166,11 @@ export class SleeperTrainModule {
     this.speedMps = vKmh / 3.6;
     this.deepSoftFactor = clamp(deepSleepFactor01, 0, 1);
 
-    // Suspension floor lowpass sweeps within 165..680 Hz based on speed & sleep stage
     const speedRatio = (vKmh - 61.0) / 24.0;
     const floorCutoff = clamp(
-      (340 + 260 * speedRatio) * (1 - 0.36 * this.deepSoftFactor),
-      165,
-      680
+      (430 + 290 * speedRatio) * (1 - 0.36 * this.deepSoftFactor),
+      195,
+      740
     );
     this.berthLpfL.setLowpass(floorCutoff, INV_SQRT2, this.sr);
     this.berthLpfR.setLowpass(floorCutoff, INV_SQRT2, this.sr);
@@ -180,25 +196,20 @@ export class SleeperTrainModule {
 
   private scheduleRailJointFourBeat(): void {
     const v = Math.max(15.0, this.speedMps);
-    // Random joint gap width factor (welded seam vs thermal expansion gap)
-    const gapFactor = this.rng.nextRange(0.72, 1.28) * (1 - 0.18 * this.deepSoftFactor);
+    const gapFactor = this.rng.nextRange(0.78, 1.32) * (1 - 0.16 * this.deepSoftFactor);
     const dtIntra = BOGIE_WHEELBASE_METERS / v;
     const dtCoupler = (BOGIE_WHEELBASE_METERS + COUPLER_ADJACENT_BOGIE_METERS) / v;
 
     // Bogie A (pillow end: subtle left micro-stage) -> `da-dum`
-    this.enqueueAxleHit(0.001, 0.88 * gapFactor, -0.16);
-    this.enqueueAxleHit(dtIntra, 1.00 * gapFactor, -0.11);
+    this.enqueueAxleHit(0.001, 1.05 * gapFactor, -0.18);
+    this.enqueueAxleHit(dtIntra, 1.24 * gapFactor, -0.12);
 
     // Adjacent Bogie B across car coupler (foot end: subtle right micro-stage) -> `... da-dum`
-    const adjScale = this.rng.nextRange(0.74, 0.94);
-    this.enqueueAxleHit(dtCoupler, 0.80 * gapFactor * adjScale, 0.13);
-    this.enqueueAxleHit(dtCoupler + dtIntra, 0.92 * gapFactor * adjScale, 0.17);
+    const adjScale = this.rng.nextRange(0.78, 0.96);
+    this.enqueueAxleHit(dtCoupler, 0.94 * gapFactor * adjScale, 0.14);
+    this.enqueueAxleHit(dtCoupler + dtIntra, 1.12 * gapFactor * adjScale, 0.19);
   }
 
-  /**
-   * Advances 25m rail kinematics, wheel-rail rolling bed, and rare passing-train Doppler.
-   * Writes stereo cabin output (>165 Hz) into `outExtLR[0..1]` and returns `<175 Hz` mono coach bed.
-   */
   public step(weight: number, stereoWidth: number, outExtLR: Float32Array): number {
     if (weight < 0.001) {
       outExtLR[0] = 0;
@@ -213,15 +224,14 @@ export class SleeperTrainModule {
       this.scheduleRailJointFourBeat();
     }
 
-    // Tick scheduled 4-axle hits
     for (let i = 0; i < QUEUE_SLOTS; i++) {
       if (this.qActive[i] !== 0) {
         const rem = this.qCountdown[i] - 1;
         if (rem <= 0) {
           this.qActive[i] = 0;
           const a = this.qAmp[i];
-          this.hitTargetL = Math.min(1.8, this.hitTargetL + a * this.qPanL[i]);
-          this.hitTargetR = Math.min(1.8, this.hitTargetR + a * this.qPanR[i]);
+          this.hitTargetL = Math.min(2.2, this.hitTargetL + a * this.qPanL[i]);
+          this.hitTargetR = Math.min(2.2, this.hitTargetR + a * this.qPanR[i]);
         } else {
           this.qCountdown[i] = rem;
         }
@@ -238,35 +248,60 @@ export class SleeperTrainModule {
     if (this.hitEnvR < DENORMAL_EPS) this.hitEnvR = 0;
 
     this.hitNoise.step();
-    const mechExc = this.hitNoise.brown * 0.58 + this.hitNoise.pink * 0.42;
+    const mechExc = this.hitNoise.brown * 0.52 + this.hitNoise.pink * 0.48;
     const excL = mechExc * this.hitEnvL;
     const excR = mechExc * this.hitEnvR;
 
-    // Mono-safe <150 Hz bogie coil-spring & steel-bolster thud
-    const bogieLowL = this.springModeL.process(excL) * 0.68 + this.bolsterModeL.process(excL) * 0.46;
-    const bogieLowR = this.springModeR.process(excR) * 0.68 + this.bolsterModeR.process(excR) * 0.46;
-    const bogieLowMono = 0.5 * (bogieLowL + bogieLowR) * 0.52;
+    // Tactile <150 Hz bogie coil-spring & steel-bolster thud
+    const bogieLowL = this.springModeL.process(excL) * 0.88 + this.bolsterModeL.process(excL) * 0.64;
+    const bogieLowR = this.springModeR.process(excR) * 0.88 + this.bolsterModeR.process(excR) * 0.64;
+    const bogieLowMono = 0.5 * (bogieLowL + bogieLowR) * 0.58;
 
-    // Mid-low walnut floor cushioned cadence filtered through berth suspension LPF (165-680 Hz)
-    const berthMidL = this.berthLpfL.process(this.timberModeL.process(excL) * 0.42 + bogieLowL * 0.35);
-    const berthMidR = this.berthLpfR.process(this.timberModeR.process(excR) * 0.42 + bogieLowR * 0.35);
+    // Distinct walnut compartment floor + cushioned steel rail-seam cadence
+    const seamScale = 0.44 * (1 - 0.35 * this.deepSoftFactor);
+    const berthMidL = this.berthLpfL.process(
+      this.timberModeL.process(excL) * 0.95 +
+        this.seamClickL.process(excL) * seamScale +
+        bogieLowL * 0.48
+    );
+    const berthMidR = this.berthLpfR.process(
+      this.timberModeR.process(excR) * 0.95 +
+        this.seamClickR.process(excR) * seamScale +
+        bogieLowR * 0.48
+    );
 
-    // 2. Continuous 48-175 Hz wheel-rail rolling bed + 0.82 Hz air-spring sway (Magic-Circle, 0 Math.sin)
+    // 2. Continuous 48-175 Hz wheel-rail rolling bed + 0.82 Hz air-spring cradle sway
     const pL = this.rollCoreL.step();
     const pR = this.rollCoreR.step();
     const sNext = this.swaySin + this.swayEps * this.swayCos;
     const cNext = this.swayCos - this.swayEps * sNext;
     this.swaySin = sNext;
     this.swayCos = cNext;
-    const sway = 1.0 + 0.065 * sNext;
+    const sway = 1.0 + 0.085 * sNext;
 
     const rollRaw = 0.5 * (this.rollCoreL.brown + this.rollCoreR.brown) * 0.65 + 0.25 * (pL + pR);
-    const rollMono = this.rollLp.process(this.rollHp.process(rollRaw)) * 0.32 * sway;
+    let rollMono = this.rollLp.process(this.rollHp.process(rollRaw)) * 0.20 * sway;
 
-    const sheenL = this.railSheenLpL.process(pL) * 0.14 * sway;
-    const sheenR = this.railSheenLpR.process(pR) * 0.14 * sway;
+    // 2b. Occasional viaduct / hillside tunnel warm cavity resonance swell
+    if (this.tunnelPhase > 0) {
+      const u = this.tunnelPhase / this.tunnelDurSamples;
+      if (u >= 1.0) {
+        this.tunnelPhase = 0;
+      } else {
+        this.tunnelPhase++;
+        const bell = 0.5 * (1 - Math.cos(TWO_PI * u));
+        rollMono += this.tunnelMode.process(rollRaw) * bell * 0.24;
+      }
+    } else if (--this.tunnelCountdownSamples <= 0) {
+      this.tunnelDurSamples = Math.floor(this.rng.nextRange(4.2, 7.2) * this.sr);
+      this.tunnelPhase = 1;
+      this.tunnelCountdownSamples = Math.floor(this.rng.nextShiftedPoisson(34, 28) * this.sr);
+    }
 
-    // 3. Ultra-rare distant-track passing-train Doppler airflow sweep (< 340 Hz LPF)
+    const sheenL = this.railSheenLpL.process(pL) * 0.13 * sway;
+    const sheenR = this.railSheenLpR.process(pR) * 0.13 * sway;
+
+    // 3. Distant-track passing-train Doppler airflow sweep (< 340 Hz LPF)
     let dopplerL = 0;
     let dopplerR = 0;
     if (this.passPhase > 0) {
@@ -275,18 +310,19 @@ export class SleeperTrainModule {
         this.passPhase = 0;
       } else {
         this.passPhase++;
-        // Smooth raised-cosine passing bell envelope
         const bell = 0.5 * (1 - Math.cos(TWO_PI * u));
         if ((++this.passSubCounter & 63) === 0) {
-          // Smooth S-curve Doppler pitch drop from 248 Hz -> 142 Hz
-          const dopplerHz = 195 - 53 * Math.tanh((u - 0.5) * 5.2);
+          const dopplerHz = 198 - 55 * Math.tanh((u - 0.5) * 5.2);
           this.passBp.setBandpassNorm(dopplerHz, 1.55, this.sr);
         }
         this.passNoise.step();
-        const whoosh = this.passLpf.process(
-          this.passBp.process(this.passNoise.brown * 0.55 + this.passNoise.pink * 0.45)
-        ) * bell * 0.19;
-        const pan = (this.passStartRight ? 1 : -1) * (0.38 - 0.76 * u);
+        const whoosh =
+          this.passLpf.process(
+            this.passBp.process(this.passNoise.brown * 0.55 + this.passNoise.pink * 0.45)
+          ) *
+          bell *
+          0.22;
+        const pan = (this.passStartRight ? 1 : -1) * (0.42 - 0.84 * u);
         const theta = (pan + 1) * QUARTER_PI;
         dopplerL = whoosh * Math.cos(theta);
         dopplerR = whoosh * Math.sin(theta);
@@ -295,11 +331,11 @@ export class SleeperTrainModule {
       this.passDurSamples = Math.floor(this.rng.nextRange(3.4, 5.4) * this.sr);
       this.passPhase = 1;
       this.passStartRight = this.rng.next01() >= 0.5;
-      this.passCountdownSamples = Math.floor(this.rng.nextShiftedPoisson(68, 52) * this.sr);
+      this.passCountdownSamples = Math.floor(this.rng.nextShiftedPoisson(56, 44) * this.sr);
     }
 
-    const cabL = (berthMidL * 0.46 + sheenL + dopplerL) * weight;
-    const cabR = (berthMidR * 0.46 + sheenR + dopplerR) * weight;
+    const cabL = (berthMidL * 0.92 + sheenL * 1.35 + dopplerL) * weight;
+    const cabR = (berthMidR * 0.92 + sheenR * 1.35 + dopplerR) * weight;
     const mid = 0.5 * (cabL + cabR);
     const side = 0.5 * (cabL - cabR) * stereoWidth;
     outExtLR[0] = mid + side;

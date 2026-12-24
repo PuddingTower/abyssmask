@@ -11,6 +11,7 @@ import {
   type NatureMix,
   type NatureTrackId,
   type PeqBand,
+  type PodSceneId,
   type ResolvedTimeline,
   type SleepScheduleConfig,
   type TimelineEval
@@ -118,10 +119,18 @@ export class AudioEngine {
   private warpStartProgress01 = 0;
   private warpProgress01 = 0;
 
-  // UI telemetry timer (strictly non-load-bearing for audio DSP!)
+  // Standalone continuous alarm preview nodes (used ONLY when previewing alarm while stopped)
+  private standaloneAlarmSrc: AudioBufferSourceNode | null = null;
+  private standaloneAlarmGain: GainNode | null = null;
+  private alarmRinging = false;
+  private alarmIsPreview = false;
+  private alarmSnoozeUntilMs: number | null = null;
+  private auditionScene: PodSceneId | null = null;
+
+  // UI telemetry timer (used ONLY during 30s time-warp for smooth curve scrub; overnight uses 1Hz Worklet heartbeat!)
   private uiTelemetryTimer: number | null = null;
-  private readonly fftScratch: Uint8Array<ArrayBuffer> = new Uint8Array(1024);
-  private readonly waveScratch: Float32Array<ArrayBuffer> = new Float32Array(1024);
+  private readonly fftScratch: Uint8Array<ArrayBuffer> = new Uint8Array(2048);
+  private readonly waveScratch: Float32Array<ArrayBuffer> = new Float32Array(2048);
 
   private resolvedTimeline: ResolvedTimeline | null = null;
   private timelineEval: TimelineEval | null = null;
@@ -162,6 +171,10 @@ export class AudioEngine {
     if (gen !== this.startGen) return;
 
     this.teardownSessionNodes();
+    this.stopStandaloneAlarmPreview();
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = null;
 
     // 2. Anchor night timeline & dual clocks
     this.sessionStartWallMs = Date.now();
@@ -218,6 +231,11 @@ export class AudioEngine {
     this.timeWarpActive = false;
     this.warpAutoAdvance = false;
     this.sweepActive = false;
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = null;
+    this.auditionScene = null;
+    this.stopStandaloneAlarmPreview();
 
     if (this.ctx && this.sessionFadeNode && this.ctx.state === 'running') {
       const now = this.ctx.currentTime;
@@ -228,6 +246,10 @@ export class AudioEngine {
     }
 
     this.teardownSessionNodes();
+    this.stopStandaloneAlarmPreview();
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = null;
     await this.keepAlive.release();
 
     if (this.ctx && this.ctx.state === 'running') {
@@ -349,6 +371,7 @@ export class AudioEngine {
 
     if (this.isPlaying) {
       this.postSnapshot(false);
+      this.syncUiTelemetryLoop();
     } else {
       this.refreshIdleTimeline();
     }
@@ -381,6 +404,16 @@ export class AudioEngine {
     this.emitState();
   }
 
+  public setAuditionScene(scene: PodSceneId | null): void {
+    const next = scene ? normalizeSceneId(scene) : null;
+    if (this.auditionScene === next) return;
+    this.auditionScene = next;
+    if (this.isPlaying) {
+      this.postSnapshot(false);
+    }
+    this.emitState();
+  }
+
   public triggerFootstepDemo(): void {
     if (this.isPlaying && this.workletNode) {
       this.workletNode.port.postMessage({ type: 'footstep-demo' });
@@ -389,12 +422,46 @@ export class AudioEngine {
     this.playStandaloneCoreBurst('footstep');
   }
 
-  public triggerAlarmPreview(): void {
-    if (this.isPlaying && this.workletNode) {
-      this.workletNode.port.postMessage({ type: 'alarm-preview' });
+  public toggleAlarmPreview(): void {
+    if (this.alarmRinging && this.alarmIsPreview) {
+      this.stopAlarm();
       return;
     }
-    this.playStandaloneCoreBurst('alarm');
+    if (this.isPlaying && this.workletNode) {
+      this.alarmRinging = true;
+      this.alarmIsPreview = true;
+      this.workletNode.port.postMessage({ type: 'alarm-preview' });
+      this.emitState();
+      return;
+    }
+    this.startStandaloneAlarmPreview();
+  }
+
+  public triggerAlarmPreview(): void {
+    this.toggleAlarmPreview();
+  }
+
+  public stopAlarm(): void {
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = null;
+    this.stopStandaloneAlarmPreview();
+    if (this.isPlaying && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'alarm-stop' });
+    }
+    this.emitState();
+  }
+
+  public snoozeAlarm(minutes = 5): void {
+    const safeMin = clamp(minutes, 1, 30);
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = Date.now() + safeMin * 60_000;
+    this.stopStandaloneAlarmPreview();
+    if (this.isPlaying && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'alarm-snooze', minutes: safeMin });
+    }
+    this.emitState();
   }
 
   public toggleRoomSweep(active?: boolean): void {
@@ -454,15 +521,31 @@ export class AudioEngine {
     this.emitState();
   }
 
+  public getFrequencyBinCount(): number {
+    return this.analyserNode ? this.analyserNode.frequencyBinCount : 2048;
+  }
+
   public getFrequencyData(target: Uint8Array): boolean {
-    if (!this.analyserNode || (!this.isPlaying && !this.sweepActive)) {
+    if (!this.analyserNode || (!this.isPlaying && !this.sweepActive && !this.standaloneAlarmSrc)) {
       target.fill(0);
       return false;
     }
-    this.analyserNode.getByteFrequencyData(this.fftScratch);
-    const len = Math.min(target.length, this.fftScratch.length);
-    target.set(this.fftScratch.subarray(0, len));
+    const binCount = this.analyserNode.frequencyBinCount;
+    const view =
+      binCount <= this.fftScratch.length
+        ? this.fftScratch.subarray(0, binCount)
+        : this.fftScratch;
+    this.analyserNode.getByteFrequencyData(view);
+    const len = Math.min(target.length, view.length);
+    target.set(view.subarray(0, len));
     return true;
+  }
+
+  /**
+   * Zero-React-render live energy sampler pulled directly by the visual engine at its own FPS cap.
+   */
+  public getLiveBandEnergies(): { low: number; mid: number } {
+    return { low: this.lowBandEnergy, mid: this.midBandEnergy };
   }
 
   public getState(): AudioRuntimeState {
@@ -485,13 +568,21 @@ export class AudioEngine {
       sweepFreqHz: this.sweepFreqHz,
       lastError: this.lastError,
       loadingNatureIds: this.loadingNatureIds,
-      curtainOcclusion: this.curtainClose
+      curtainOcclusion: this.curtainClose,
+      alarmRinging: this.alarmRinging,
+      alarmIsPreview: this.alarmIsPreview,
+      alarmSnoozeUntilMs: this.alarmSnoozeUntilMs,
+      auditionScene: this.auditionScene
     };
   }
 
   public dispose(): void {
     this.stopUiTelemetryLoop();
     this.teardownSessionNodes();
+    this.stopStandaloneAlarmPreview();
+    this.alarmRinging = false;
+    this.alarmIsPreview = false;
+    this.alarmSnoozeUntilMs = null;
     void this.keepAlive.release();
     if (this.ctx) {
       try {
@@ -560,6 +651,7 @@ export class AudioEngine {
       curtainClose: this.curtainClose,
       weatherIntensity: this.weatherIntensity,
       wallClockMs: Date.now(),
+      auditionScene: this.auditionScene,
       timeWarpActive: this.timeWarpActive,
       warpAutoAdvance: this.warpAutoAdvance,
       warpDurationSec: this.warpDurationSec,
@@ -587,8 +679,10 @@ export class AudioEngine {
 
   private async buildSessionGraph(ctx: AudioContext, gen = this.startGen): Promise<void> {
     this.analyserNode = ctx.createAnalyser();
-    this.analyserNode.fftSize = 2048;
-    this.analyserNode.smoothingTimeConstant = 0.82;
+    this.analyserNode.fftSize = 4096;
+    this.analyserNode.minDecibels = -92;
+    this.analyserNode.maxDecibels = -18;
+    this.analyserNode.smoothingTimeConstant = 0.78;
 
     this.sessionFadeNode = ctx.createGain();
     this.sessionFadeNode.gain.value = dbToGain(-75);
@@ -679,6 +773,75 @@ export class AudioEngine {
     this.fallbackGain = gain;
   }
 
+  private startStandaloneAlarmPreview(): void {
+    this.stopStandaloneAlarmPreview();
+    const ctx = this.ensureStandaloneOrLiveContext();
+    if (!ctx) return;
+
+    // Render 2 full alternating alarm phrases (6.8s) cleanly into a seamless looping buffer
+    const sr = ctx.sampleRate;
+    const loopSec = 6.8;
+    const frames = Math.floor(sr * loopSec);
+    const core = new AbyssDspCore(sr);
+    core.applySnapshot({
+      config: { ...this.config, antiErpPulse: false, masterVolume: Math.max(0.75, this.config.masterVolume) },
+      layerMix: { subBed: 0, organicBed: 0, microEvents: 0, reverb: 0.28 },
+      immediate: true
+    });
+    core.triggerAlarmPreview();
+
+    const buf = ctx.createBuffer(2, frames, sr);
+    core.renderBlock(buf.getChannelData(0), buf.getChannelData(1), frames);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.08);
+
+    src.connect(gain);
+    gain.connect(this.analyserNode ?? ctx.destination);
+    src.start();
+
+    this.standaloneAlarmSrc = src;
+    this.standaloneAlarmGain = gain;
+    this.alarmRinging = true;
+    this.alarmIsPreview = true;
+    this.emitState();
+  }
+
+  private stopStandaloneAlarmPreview(): void {
+    if (!this.standaloneAlarmSrc || !this.standaloneAlarmGain) return;
+    const src = this.standaloneAlarmSrc;
+    const gain = this.standaloneAlarmGain;
+    this.standaloneAlarmSrc = null;
+    this.standaloneAlarmGain = null;
+    if (this.ctx && this.ctx.state === 'running') {
+      const now = this.ctx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0.0001, now, 0.05);
+      setTimeout(() => {
+        try {
+          src.stop();
+          src.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore
+        }
+      }, 180);
+    } else {
+      try {
+        src.stop();
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
   /**
    * Renders a short standalone preview burst directly from `AbyssDspCore` when session is stopped.
    */
@@ -719,6 +882,13 @@ export class AudioEngine {
 
     if (ev.telemetry) {
       this.timelineEval = ev.telemetry.timeline;
+      this.lowBandEnergy = ev.telemetry.lowBandEnergy;
+      this.midBandEnergy = ev.telemetry.midBandEnergy;
+      this.peakDb = ev.telemetry.peakDb;
+      this.alarmRinging = ev.telemetry.alarmRinging;
+      this.alarmIsPreview = ev.telemetry.alarmIsPreview;
+      this.alarmSnoozeUntilMs = ev.telemetry.alarmSnoozeUntilMs;
+
       if (this.timeWarpActive) {
         this.warpProgress01 = ev.telemetry.timeline.progress01;
         if (this.warpProgress01 >= 1.0) {
@@ -826,8 +996,10 @@ export class AudioEngine {
     });
     if (!this.analyserNode) {
       this.analyserNode = ctx.createAnalyser();
-      this.analyserNode.fftSize = 2048;
-      this.analyserNode.smoothingTimeConstant = 0.82;
+      this.analyserNode.fftSize = 4096;
+      this.analyserNode.minDecibels = -92;
+      this.analyserNode.maxDecibels = -18;
+      this.analyserNode.smoothingTimeConstant = 0.78;
     }
     let head: AudioNode = this.standalonePeqNodes[0];
     for (let i = 1; i < this.standalonePeqNodes.length; i++) {
@@ -948,13 +1120,25 @@ export class AudioEngine {
   }
 
   private startUiTelemetryLoop(): void {
+    this.syncUiTelemetryLoop();
+  }
+
+  /**
+   * Power optimization: overnight real-time playback runs at ZERO main-thread timer polling
+   * (100% driven by the 1Hz AudioWorklet heartbeat). The 140ms UI timer ONLY runs during
+   * 30s Time-Warp preview so the curve playhead glides smoothly!
+   */
+  private syncUiTelemetryLoop(): void {
     this.stopUiTelemetryLoop();
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !this.isPlaying || !this.timeWarpActive) return;
     this.uiTelemetryTimer = window.setInterval(() => {
-      if (!this.isPlaying) return;
+      if (!this.isPlaying || !this.timeWarpActive) {
+        this.stopUiTelemetryLoop();
+        return;
+      }
       this.updateAnalyserTelemetry();
       this.emitState();
-    }, 120);
+    }, 140);
   }
 
   private stopUiTelemetryLoop(): void {

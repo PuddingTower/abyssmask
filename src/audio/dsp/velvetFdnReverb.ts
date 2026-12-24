@@ -16,10 +16,10 @@ export interface ReverbScenePreset {
 }
 
 export const REVERB_SCENE_PRESETS: Record<PodSceneId, ReverbScenePreset> = {
-  abyss: { rt60Sec: 2.35, dampingHz: 1650, wetScale: 1.05 },
-  space: { rt60Sec: 1.48, dampingHz: 2850, wetScale: 0.92 },
-  tent: { rt60Sec: 1.08, dampingHz: 3350, wetScale: 0.88 },
-  train: { rt60Sec: 0.92, dampingHz: 2350, wetScale: 0.84 }
+  abyss: { rt60Sec: 2.45, dampingHz: 1450, wetScale: 1.15 },
+  space: { rt60Sec: 1.15, dampingHz: 2950, wetScale: 0.94 },
+  tent: { rt60Sec: 0.48, dampingHz: 1850, wetScale: 0.72 },
+  train: { rt60Sec: 0.68, dampingHz: 2100, wetScale: 0.80 }
 };
 
 // Base coprime prime delay lengths @ 48 kHz (~31.2ms, 41.6ms, 55.4ms, 72.3ms)

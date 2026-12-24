@@ -55,7 +55,7 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
   gi.uGiLampColor.value.setRGB(1.0, 0.54, 0.18); // 1900K recessed console warm strip
   gi.uGiWindowPos.value.copy(winPos);
   gi.uGiWindowNormal.value.set(0, -0.14, 0.99);
-  gi.uGiNightFloor.value.setRGB(0.09, 0.13, 0.16);
+  gi.uGiNightFloor.value.setRGB(0.15, 0.21, 0.26);
   gi.uGiRoomCenter.value.set(-0.04, 0.78, -0.28);
   gi.uGiRoomHalf.value.set(1.04, 0.80, 1.32);
 
@@ -171,6 +171,17 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
   );
   tunnelFrame.position.set(winPos.x, winPos.y, winPos.z + 0.05);
   group.add(tunnelFrame);
+
+  // Subtle recessed 1900K warm amber fiber-optic edge bars framing the octagonal viewport
+  const fiberMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(1.05, 0.52, 0.16),
+    toneMapped: true
+  });
+  const topFiber = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.0045, 0.0045), fiberMat);
+  topFiber.position.set(winPos.x, winPos.y + WIN_H * 0.5 + 0.055, winPos.z + 0.136);
+  const botFiber = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.0045, 0.0045), fiberMat);
+  botFiber.position.set(winPos.x, winPos.y - WIN_H * 0.5 - 0.055, winPos.z + 0.136);
+  group.add(topFiber, botFiber);
 
   // Main LEO Window Portal
   const mainPortalUniforms = createPortalUniforms({
@@ -359,6 +370,42 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
   clockUnit.group.rotation.y = 0.78;
   group.add(clockUnit.group);
 
+  // Miniature CanvasTexture LEO Orbital Telemetry Strip recessed on armrest console (zero per-frame redraw)
+  const orbCanvas = document.createElement('canvas');
+  orbCanvas.width = 256;
+  orbCanvas.height = 96;
+  const oCtx = orbCanvas.getContext('2d');
+  if (oCtx) {
+    oCtx.fillStyle = '#070b0f';
+    oCtx.fillRect(0, 0, 256, 96);
+    oCtx.strokeStyle = 'rgba(72, 168, 178, 0.52)';
+    oCtx.lineWidth = 2;
+    oCtx.beginPath();
+    oCtx.arc(128, 128, 92, Math.PI * 1.18, Math.PI * 1.82);
+    oCtx.stroke();
+    oCtx.strokeStyle = 'rgba(235, 145, 62, 0.72)';
+    oCtx.setLineDash([4, 4]);
+    oCtx.beginPath();
+    oCtx.arc(128, 128, 106, Math.PI * 1.22, Math.PI * 1.78);
+    oCtx.stroke();
+    oCtx.setLineDash([]);
+    oCtx.fillStyle = '#f2a452';
+    oCtx.beginPath();
+    oCtx.arc(158, 26, 4.5, 0, Math.PI * 2);
+    oCtx.fill();
+    oCtx.fillStyle = 'rgba(220, 178, 126, 0.85)';
+    oCtx.font = 'bold 16px ui-monospace, monospace';
+    oCtx.fillText('LEO 408 KM · ECLSS', 16, 82);
+  }
+  const orbTelemetryTex = new THREE.CanvasTexture(orbCanvas);
+  orbTelemetryTex.colorSpace = THREE.SRGBColorSpace;
+  const orbTelemetryMat = new THREE.MeshBasicMaterial({ map: orbTelemetryTex });
+  const orbDisplay = new THREE.Mesh(new THREE.PlaneGeometry(0.145, 0.054), orbTelemetryMat);
+  orbDisplay.rotation.x = -Math.PI * 0.5;
+  orbDisplay.rotation.z = -0.14;
+  orbDisplay.position.set(-0.56, 0.583, -0.34);
+  group.add(orbDisplay);
+
   // Tactile Orbital Optics Mode Switch (Weather Hotspot!)
   const opticsSwitchGroup = new THREE.Group();
   opticsSwitchGroup.position.set(-0.55, 0.584, -0.84);
@@ -398,8 +445,8 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
     emberStrength: 0
   };
 
-  const defaultEye = new THREE.Vector3(-0.32, 0.70, 0.58);
-  const defaultTarget = new THREE.Vector3(0.05, 0.73, -1.06);
+  const defaultEye = new THREE.Vector3(-0.27, 0.75, 0.45);
+  const defaultTarget = new THREE.Vector3(0.06, 0.76, -1.06);
 
   return {
     id: 'space',
@@ -450,6 +497,11 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
         0.04 + 0.95 * lampLvl * lampBreath,
         0.015 + 0.31 * lampLvl * lampBreath
       );
+      fiberMat.color.setRGB(
+        0.22 + 0.85 * lampLvl * lampBreath,
+        0.11 + 0.42 * lampLvl * lampBreath,
+        0.03 + 0.13 * lampLvl * lampBreath
+      );
       optDial.rotation.y = (weather - 0.5) * 2.2;
 
       // Update Earthglow rim & Dual-Basis GI
@@ -481,6 +533,9 @@ export function buildOrbitalPod(texLib: PodPbrTextureLibrary): PodHandle {
       mainPortalMat.dispose();
       skyPortalMat.dispose();
       stripMat.dispose();
+      fiberMat.dispose();
+      orbTelemetryTex.dispose();
+      orbTelemetryMat.dispose();
       guideMat.dispose();
       disposePodObject3D(group);
     }

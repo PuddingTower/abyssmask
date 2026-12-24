@@ -12,8 +12,7 @@ const EULER_MODE_RATIOS = [1.0, 2.756, 5.404] as const;
 const EULER_MODE_GAINS = [1.0, 0.34, 0.12] as const;
 const EULER_MODE_DECAY_SCALE = [1.0, 0.46, 0.24] as const;
 
-// Warm Oriental pentatonic wind-chime tube pitches (C4, D4, E4, G4, A4, C5)
-// Keeps 3rd Euler-Bernoulli mode (5.404 * f0) <= 2828 Hz so it never sounds shrill!
+// Warm pentatonic wind-chime tube pitches (C4, D4, E4, G4, A4, C5)
 const PENTATONIC_CHIME_HZ = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25] as const;
 
 const CHIME_VOICES = 4;
@@ -22,7 +21,6 @@ const TOTAL_CHIME_PARTIALS = CHIME_VOICES * PARTIALS_PER_VOICE;
 
 /**
  * Euler-Bernoulli Free-Beam Pentatonic Breeze Chime (`pine-chime`):
- * - Replaces synthetic FM bird chirps with 96-98% realistic physical wind chimes.
  * - Exact Euler-Bernoulli beam modal ratios `1 : 2.756 : 5.404`.
  * - Zero `Math.sin` / `Math.exp` sample loop via dedicated 12-partial Magic-Circle bank.
  */
@@ -62,7 +60,6 @@ export class PineChimeModule {
 
   public updateControl(macro: MacroWeatherState, deepSleepFactor01: number): void {
     this.deepSoftFactor = clamp(deepSleepFactor01, 0, 1);
-    // Gentle breeze coupling; drops to 0.28x strike frequency during deep sleep
     this.breezeDensity = clamp(
       (0.55 + 0.85 * macro.gust01) * (1 - 0.72 * this.deepSoftFactor),
       0.22,
@@ -79,8 +76,8 @@ export class PineChimeModule {
       Math.floor(this.rng.next01() * PENTATONIC_CHIME_HZ.length)
     );
     const f0 = PENTATONIC_CHIME_HZ[noteIdx] * this.rng.nextRange(0.996, 1.004);
-    const vel = this.rng.nextRange(0.032, 0.062) * (1 - 0.30 * this.deepSoftFactor);
-    const attackSec = this.rng.nextRange(0.008, 0.016); // Soft wooden clapper
+    const vel = this.rng.nextRange(0.036, 0.068) * (1 - 0.30 * this.deepSoftFactor);
+    const attackSec = this.rng.nextRange(0.008, 0.016);
     const baseDecaySec = this.rng.nextRange(1.45, 2.45);
 
     const pan = this.rng.nextRange(-0.55, 0.55);
@@ -105,7 +102,9 @@ export class PineChimeModule {
       this.env[idx] = 0;
       this.target[idx] = 1.0;
       this.atkAlpha[idx] = 1 - Math.exp(-1 / Math.max(2, attackSec * this.sr));
-      this.decMult[idx] = Math.exp(-1 / Math.max(8, baseDecaySec * EULER_MODE_DECAY_SCALE[m] * this.sr));
+      this.decMult[idx] = Math.exp(
+        -1 / Math.max(8, baseDecaySec * EULER_MODE_DECAY_SCALE[m] * this.sr)
+      );
       this.gainL[idx] = modeGain * pL;
       this.gainR[idx] = modeGain * pR;
     }
@@ -163,77 +162,162 @@ export class PineChimeModule {
   }
 }
 
-const ALARM_NOTES_HZ = [523.25, 587.33, 659.25, 783.99, 880.0] as const;
-const ALARM_DELAYS_SEC = [0.0, 0.52, 1.04, 1.58, 2.14] as const;
-const ALARM_AMPS = [0.045, 0.062, 0.080, 0.098, 0.118] as const;
+// Two alternating gentle sunrise pentatonic bell-harp phrases (6 notes per cycle, 3.4s loop)
+const ALARM_PHRASE_A_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5] as const; // C5 D5 E5 G5 A5 C6
+const ALARM_PHRASE_B_HZ = [392.0, 440.0, 523.25, 659.25, 783.99, 880.0] as const;  // G4 A4 C5 E5 G5 A5
+const ALARM_DELAYS_SEC = [0.0, 0.42, 0.84, 1.28, 1.72, 2.18] as const;
+const ALARM_NOTE_WEIGHTS = [0.68, 0.78, 0.88, 0.96, 1.04, 1.12] as const;
+const ALARM_VOICES = 6;
+const ALARM_CYCLE_SEC = 3.4;
 
 /**
- * In-Worklet Morning Pentatonic Wake Alarm Synthesizer.
- * Runs directly on the real-time audio hardware clock so iPadOS lock-screen timer throttling
- * can NEVER silence the morning wake chime (fixes MAJOR-2).
+ * In-Worklet Continuous Progressive Morning Wake Alarm Synthesizer.
+ * - Loops warm alternating sunrise pentatonic bell-harp phrases every 3.4s continuously
+ *   until explicitly dismissed or snoozed (with a 20-minute unattended safety cap).
+ * - Progressive 45-second crescendo (0.45x -> 1.32x) with gentle harmonic shimmer so it never
+ *   startles the heart at t=0 yet guarantees a reliable wake-up!
+ * - Runs directly on the real-time AudioWorklet hardware clock (immune to lock-screen JS throttling).
  */
 export class WakeAlarmSynth {
   private readonly sr: number;
-  private readonly noteCountdown = new Int32Array(5);
-  private readonly noteArmed = new Uint8Array(5);
-  private readonly mcSin1 = new Float32Array(5);
-  private readonly mcCos1 = new Float32Array(5);
-  private readonly mcEps1 = new Float32Array(5);
-  private readonly mcSin2 = new Float32Array(5);
-  private readonly mcCos2 = new Float32Array(5);
-  private readonly mcEps2 = new Float32Array(5);
-  private readonly env = new Float32Array(5);
-  private readonly target = new Float32Array(5);
-  private readonly overEnv = new Float32Array(5);
-  private readonly active = new Uint8Array(5);
+  private readonly noteCountdown = new Int32Array(ALARM_VOICES);
+  private readonly noteArmed = new Uint8Array(ALARM_VOICES);
+  private readonly noteFreq = new Float32Array(ALARM_VOICES);
+  private readonly noteAmp = new Float32Array(ALARM_VOICES);
+
+  private readonly mcSin1 = new Float32Array(ALARM_VOICES);
+  private readonly mcCos1 = new Float32Array(ALARM_VOICES);
+  private readonly mcEps1 = new Float32Array(ALARM_VOICES);
+  private readonly mcSin2 = new Float32Array(ALARM_VOICES);
+  private readonly mcCos2 = new Float32Array(ALARM_VOICES);
+  private readonly mcEps2 = new Float32Array(ALARM_VOICES);
+  private readonly mcSin3 = new Float32Array(ALARM_VOICES);
+  private readonly mcCos3 = new Float32Array(ALARM_VOICES);
+  private readonly mcEps3 = new Float32Array(ALARM_VOICES);
+
+  private readonly env = new Float32Array(ALARM_VOICES);
+  private readonly target = new Float32Array(ALARM_VOICES);
+  private readonly overEnv = new Float32Array(ALARM_VOICES);
+  private readonly active = new Uint8Array(ALARM_VOICES);
 
   private readonly atkAlpha: number;
   private readonly decMult: number;
   private readonly overDecMult: number;
-  private anyRunning = false;
+
+  private continuousRinging = false;
+  private previewMode = false;
+  private cycleIndex = 0;
+  private nextCycleCountdown = 0;
+  private ringElapsedSamples = 0;
+  private maxRingSamples = 0;
+  private anyTailRunning = false;
 
   constructor(sr = 48000) {
     this.sr = Math.max(8000, sr);
-    this.atkAlpha = 1 - Math.exp(-1 / (0.035 * this.sr));
-    this.decMult = Math.exp(-1 / (0.58 * this.sr));
-    this.overDecMult = Math.exp(-1 / (0.14 * this.sr));
+    this.atkAlpha = 1 - Math.exp(-1 / (0.028 * this.sr));
+    this.decMult = Math.exp(-1 / (0.72 * this.sr));
+    this.overDecMult = Math.exp(-1 / (0.18 * this.sr));
   }
 
+  public get isRinging(): boolean {
+    return this.continuousRinging;
+  }
+
+  public get isPreview(): boolean {
+    return this.continuousRinging && this.previewMode;
+  }
+
+  /**
+   * Starts continuous looping wake alarm until `stop()` is called or `maxDurationSec` elapses.
+   */
+  public startContinuous(isPreview = false, maxDurationSec = 1200): void {
+    this.continuousRinging = true;
+    this.previewMode = isPreview;
+    this.cycleIndex = 0;
+    this.ringElapsedSamples = 0;
+    this.maxRingSamples = Math.max(Math.round(4 * this.sr), Math.round(maxDurationSec * this.sr));
+    this.armPhraseCycle();
+  }
+
+  /** Backward-compatible single/continuous trigger alias (starts continuous ringing). */
   public trigger(): void {
-    for (let i = 0; i < 5; i++) {
+    this.startContinuous(false, 1200);
+  }
+
+  /** Smoothly stops future alarm cycles and lets active chimes fade out cleanly without clicks. */
+  public stop(): void {
+    this.continuousRinging = false;
+    this.previewMode = false;
+    this.nextCycleCountdown = 0;
+    this.noteArmed.fill(0);
+    // Gently shorten remaining targets so stop feels responsive (~200ms natural chime release)
+    for (let i = 0; i < ALARM_VOICES; i++) {
+      this.target[i] *= 0.25;
+    }
+  }
+
+  private armPhraseCycle(): void {
+    const elapsedSec = this.ringElapsedSamples / this.sr;
+    // Smooth 45s progressive crescendo: 0.45 -> 1.32 (preview starts clear at 0.90)
+    const prog01 = this.previewMode ? clamp(0.55 + elapsedSec / 25, 0.55, 1.0) : clamp(elapsedSec / 45, 0, 1);
+    const crescendo = this.previewMode
+      ? 0.85 + 0.35 * prog01
+      : 0.46 + 0.86 * (prog01 * prog01 * (3 - 2 * prog01));
+
+    const phrase = (this.cycleIndex & 1) === 0 ? ALARM_PHRASE_A_HZ : ALARM_PHRASE_B_HZ;
+    for (let i = 0; i < ALARM_VOICES; i++) {
       this.noteCountdown[i] = Math.max(1, Math.round(ALARM_DELAYS_SEC[i] * this.sr));
       this.noteArmed[i] = 1;
+      this.noteFreq[i] = phrase[i];
+      this.noteAmp[i] = 0.088 * ALARM_NOTE_WEIGHTS[i] * crescendo;
     }
-    this.anyRunning = true;
+    this.cycleIndex++;
+    this.nextCycleCountdown = Math.round(ALARM_CYCLE_SEC * this.sr);
+    this.anyTailRunning = true;
   }
 
   public step(outLR: Float32Array): boolean {
-    if (!this.anyRunning) {
+    if (!this.continuousRinging && !this.anyTailRunning) {
       outLR[0] = 0;
       outLR[1] = 0;
       return false;
     }
 
-    let stillAlive = false;
+    if (this.continuousRinging) {
+      this.ringElapsedSamples++;
+      if (this.ringElapsedSamples >= this.maxRingSamples) {
+        this.stop();
+      } else if (--this.nextCycleCountdown <= 0) {
+        this.armPhraseCycle();
+      }
+    }
+
+    let stillAlive = this.continuousRinging;
     let sumL = 0;
     let sumR = 0;
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < ALARM_VOICES; i++) {
       if (this.noteArmed[i] !== 0) {
         stillAlive = true;
         if (--this.noteCountdown[i] <= 0) {
           this.noteArmed[i] = 0;
           this.active[i] = 1;
-          const f = ALARM_NOTES_HZ[i];
+          const f = this.noteFreq[i];
           this.mcSin1[i] = 0;
           this.mcCos1[i] = 1;
           this.mcEps1[i] = 2 * Math.sin((Math.PI * f) / this.sr);
+
           this.mcSin2[i] = 0;
           this.mcCos2[i] = 1;
-          this.mcEps2[i] = 2 * Math.sin((Math.PI * Math.min(this.sr * 0.4, f * 2)) / this.sr);
+          this.mcEps2[i] = 2 * Math.sin((Math.PI * Math.min(this.sr * 0.4, f * 2.0)) / this.sr);
+
+          this.mcSin3[i] = 0;
+          this.mcCos3[i] = 1;
+          this.mcEps3[i] = 2 * Math.sin((Math.PI * Math.min(this.sr * 0.4, f * 2.998)) / this.sr);
+
           this.env[i] = 0;
-          this.target[i] = ALARM_AMPS[i];
-          this.overEnv[i] = 0.18;
+          this.target[i] = this.noteAmp[i];
+          this.overEnv[i] = 0.24;
         }
       }
 
@@ -262,15 +346,21 @@ export class WakeAlarmSynth {
         this.mcSin2[i] = s2;
         this.mcCos2[i] = c2;
 
-        const note = (s1 + s2 * this.overEnv[i]) * e;
-        const panOffset = (i - 2) * 0.12;
-        sumL += note * (0.72 - panOffset * 0.25);
-        sumR += note * (0.72 + panOffset * 0.25);
+        const eps3 = this.mcEps3[i];
+        const s3 = this.mcSin3[i] + eps3 * this.mcCos3[i];
+        const c3 = this.mcCos3[i] - eps3 * s3;
+        this.mcSin3[i] = s3;
+        this.mcCos3[i] = c3;
+
+        const note = (s1 + (s2 * 0.72 + s3 * 0.28) * this.overEnv[i]) * e;
+        const panOffset = (i - 2.5) * 0.11;
+        sumL += note * (0.74 - panOffset * 0.22);
+        sumR += note * (0.74 + panOffset * 0.22);
       }
     }
 
     if (!stillAlive) {
-      this.anyRunning = false;
+      this.anyTailRunning = false;
     }
     outLR[0] = sumL;
     outLR[1] = sumR;
@@ -284,8 +374,6 @@ const STEP_PITCH_HZ = [65, 61, 68] as const;
 
 /**
  * Zero-GC In-Core Reinforced-Concrete 3-Step Footstep Test Synthesizer.
- * Synthesizes realistic 58-78 Hz structural slab thuds + 410 Hz soft sole slap,
- * bypassing `curveGain` and `PEQ` directly into the output stage for honest A/B masking evaluation!
  */
 export class FootstepDemoSynth {
   private readonly sr: number;

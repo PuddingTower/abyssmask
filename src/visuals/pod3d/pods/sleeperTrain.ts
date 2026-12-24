@@ -73,19 +73,19 @@ export function buildSleeperTrainPod(texLib: PodPbrTextureLibrary): PodHandle {
     [-0.16, 0.48, -0.96, 0.16]   // Under-table wall knee shadow
   ]);
 
-  // PBR Materials
+  // PBR Materials (matte oiled walnut eliminates plastic specular hotspots)
   const walnutMat = makeWalnutMaterial(texLib, gi, {
     key: 'train-walnut',
-    repeatX: 2.4,
-    repeatY: 2.4,
-    roughness: 0.42
+    repeatX: 4.5,
+    repeatY: 3.0,
+    roughness: 0.70
   });
   const darkWalnutTrimMat = makeWalnutMaterial(texLib, gi, {
     key: 'train-walnut-dark',
-    tint: 0xc8b2a2,
-    repeatX: 3.2,
-    repeatY: 3.2,
-    roughness: 0.38
+    tint: 0xc2ab9a,
+    repeatX: 4.5,
+    repeatY: 3.5,
+    roughness: 0.64
   });
   const emeraldUpholsteryMat = makeFabricMaterial(texLib, gi, {
     key: 'train-emerald',
@@ -174,6 +174,15 @@ export function buildSleeperTrainPod(texLib: PodPbrTextureLibrary): PodHandle {
   );
   windowSill.position.set(winPos.x, winPos.y - WIN_H * 0.5 - 0.045, winPos.z + 0.075);
   group.add(windowSill);
+
+  // Classic luxury sleeper brass window guard rail across lower pane
+  const brassGuardRail = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0052, 0.0052, WIN_W + 0.02, 16),
+    brassMat
+  );
+  brassGuardRail.rotation.z = Math.PI * 0.5;
+  brassGuardRail.position.set(winPos.x, winPos.y - WIN_H * 0.32, winPos.z + 0.045);
+  group.add(brassGuardRail);
 
   // Left Compartment Berth Wall: Lower Walnut Wainscoting + Upper Deep Forest-Emerald Tufted Acoustic Panels
   const leftWainscot = new THREE.Mesh(
@@ -367,6 +376,32 @@ export function buildSleeperTrainPod(texLib: PodPbrTextureLibrary): PodHandle {
   steam.group.position.set(-0.06, 0.625, -0.77);
   group.add(steam.group);
 
+  // Bedside open hardcover book with warm cream pages resting on walnut side-table
+  const bookGroup = new THREE.Group();
+  const bookCoverMat = makeFabricMaterial(texLib, gi, {
+    key: 'train-book-cover',
+    color: 0x3b231c,
+    roughness: 0.85,
+    repeat: 4
+  });
+  const bookPageMat = makeFabricMaterial(texLib, gi, {
+    key: 'train-book-pages',
+    color: 0xbda98e,
+    roughness: 0.92,
+    repeat: 3
+  });
+  const bookCover = new THREE.Mesh(createBeveledPanel(0.16, 0.008, 0.115, 0.004, { bevelThickness: 0.002 }), bookCoverMat);
+  const pageLeft = new THREE.Mesh(createBeveledPanel(0.074, 0.011, 0.106, 0.003, { bevelThickness: 0.002 }), bookPageMat);
+  pageLeft.position.set(-0.038, 0.008, 0);
+  pageLeft.rotation.z = -0.05;
+  const pageRight = new THREE.Mesh(createBeveledPanel(0.074, 0.011, 0.106, 0.003, { bevelThickness: 0.002 }), bookPageMat);
+  pageRight.position.set(0.038, 0.008, 0);
+  pageRight.rotation.z = 0.05;
+  bookGroup.add(bookCover, pageLeft, pageRight);
+  bookGroup.position.set(-0.18, 0.553, -0.86);
+  bookGroup.rotation.y = 0.24;
+  group.add(bookGroup);
+
   const clockDisplay = new BedsideClockDisplay();
   const clockUnit = createBedsideClockGroup(darkWalnutTrimMat, brassMat, clockDisplay.material, 0.132, 0.068, 0.042);
   clockUnit.group.position.set(-0.28, 0.549, -0.74);
@@ -457,8 +492,8 @@ export function buildSleeperTrainPod(texLib: PodPbrTextureLibrary): PodHandle {
     emberStrength: 0
   };
 
-  const defaultEye = new THREE.Vector3(-0.34, 0.71, 0.58);
-  const defaultTarget = new THREE.Vector3(0.05, 0.69, -1.06);
+  const defaultEye = new THREE.Vector3(-0.29, 0.75, 0.46);
+  const defaultTarget = new THREE.Vector3(0.07, 0.73, -1.06);
 
   return {
     id: 'train',
