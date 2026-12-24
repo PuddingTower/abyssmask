@@ -328,7 +328,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
   abyss: {
     id: 'abyss',
     name: '深海潜眠舱',
-    subtitle: '圆筒耐压深海舱 · 温跃暗涌、气泡柱与水听声呐',
+    subtitle: '圆筒耐压深海舱 · 丝绒水压暗涌、厚壳低通水流与深海慢潮',
     tag: '重步专精',
     accentHex: '#3E8E9B',
     targetHz: '45–150 Hz'

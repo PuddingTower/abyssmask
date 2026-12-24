@@ -16,7 +16,7 @@ export interface ReverbScenePreset {
 }
 
 export const REVERB_SCENE_PRESETS: Record<PodSceneId, ReverbScenePreset> = {
-  abyss: { rt60Sec: 2.45, dampingHz: 1450, wetScale: 1.15 },
+  abyss: { rt60Sec: 2.15, dampingHz: 1100, wetScale: 0.95 },
   space: { rt60Sec: 1.15, dampingHz: 2950, wetScale: 0.94 },
   tent: { rt60Sec: 0.48, dampingHz: 1850, wetScale: 0.72 },
   train: { rt60Sec: 0.68, dampingHz: 2100, wetScale: 0.80 }

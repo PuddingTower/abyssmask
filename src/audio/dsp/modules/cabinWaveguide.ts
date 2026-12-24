@@ -7,7 +7,6 @@ import {
   AllpassStage,
   clamp,
   CytomicSvf,
-  DENORMAL_EPS,
   FastRng,
   INV_SQRT2,
   OuDrift,
@@ -255,12 +254,13 @@ export class SpaceCabinModule {
 
 /**
  * Deep-Sea Pressure Observation Capsule (`abyss`):
- * - Dual-thermocline O-U deep-ocean undercurrent (72-148 Hz & 160-320 Hz) with multiplicative
- *   fluid buoyancy envelope.
- * - Clustered rising cold-seep Minnaert bubbles outside the acrylic viewport (immediate underwater
- *   acoustic identity: staggered 2-5 bubble streams, 195-560 Hz muffled upward chirp!).
- * - Hydrostatic pressure hull keel slow groan & distant marine trench swell (`attack >= 300 ms`).
- * - Velvet muffled passive bathyscaphe hydrophone echo (610 -> 592 Hz liquid ping, fades out in deep sleep).
+ * - Serene 1200m Deep-Sea Pressure Sanctuary — strictly ZERO bubbles, ZERO sonar pings,
+ *   and ZERO tonal keel/whale moans!
+ * - Ultra-slow deep-tide breath (`0.22 Hz` lowpass over brownian ocean weight, <= +-1 dB).
+ * - Layer A: Strictly mono hydrostatic abyssal floor (74-126 Hz O-U drift + <148 Hz LPF).
+ * - Layer B: Velvety 14cm titanium/acrylic hull-filtered underwater current wash (148-620 Hz
+ *   dual-stage lowpass with gentle viewport glide & soft quadrature stereo diffusion).
+ * - Layer C: Rare pure-noise distant abyssal pressure swell every 16-30s (attack >= 900 ms).
  */
 export class AbyssPodModule {
   private readonly sr: number;
@@ -273,40 +273,25 @@ export class AbyssPodModule {
   private readonly thermOuB: OuDrift;
   private readonly panOu: OuDrift;
 
-  private readonly buoyLp = new CytomicSvf();
-  private readonly subThermMono = new CytomicSvf(); // <150 Hz strictly mono (72-148 Hz)
+  private readonly tideLp = new CytomicSvf();
+  private readonly subThermMono = new CytomicSvf(); // <148 Hz strictly mono
   private readonly subCutLp = new CytomicSvf();
 
-  // >150 Hz upper thermocline shear + quadrature allpass spatial diffusion
+  // >148 Hz velvety hull-filtered underwater wash
   private readonly upperHpL = new CytomicSvf();
   private readonly upperHpR = new CytomicSvf();
   private readonly upperThermL = new CytomicSvf();
   private readonly upperThermR = new CytomicSvf();
-  private readonly hullLpL = new CytomicSvf();
-  private readonly hullLpR = new CytomicSvf();
+  private readonly glideBpL = new CytomicSvf();
+  private readonly glideBpR = new CytomicSvf();
+  private readonly hullLp1L = new CytomicSvf();
+  private readonly hullLp1R = new CytomicSvf();
+  private readonly hullLp2L = new CytomicSvf();
+  private readonly hullLp2R = new CytomicSvf();
   private readonly quadApL: AllpassStage;
   private readonly quadApR: AllpassStage;
 
-  // Velvet muffled passive hydrophone echo (Magic-Circle quadrature, zero Math.sin per sample)
-  private sonarSin = 0;
-  private sonarCos = 1;
-  private sonarEps = 0;
-  private sonarEnv = 0;
-  private sonarTarget = 0;
-  private readonly sonarAtkAlpha: number;
-  private readonly sonarDecMult: number;
-  private sonarEchoCountdown = 0;
-  private sonarEchoPending = false;
-  private sonarPanL = INV_SQRT2;
-  private sonarPanR = INV_SQRT2;
-  private sonarCountdownSamples: number;
-
-  // Rising cold-seep bubble cluster scheduler
-  private bubbleClusterRemaining = 0;
-  private bubbleCountdownSamples: number;
-  private bubbleClusterPan = 0;
-
-  private keelCountdownSamples: number;
+  private abyssSwellCountdown: number;
   private deepSoftFactor = 0;
   private eqPanL = INV_SQRT2;
   private eqPanR = INV_SQRT2;
@@ -318,52 +303,50 @@ export class AbyssPodModule {
     this.flowR = new PinkBrownCore(seed ^ 0x88776655);
     this.buoyCore = new PinkBrownCore(seed ^ 0xccbb9900);
 
-    this.thermOuA = new OuDrift(seed ^ 0x1010, 102, 16.5, 24, 68, 146);
-    this.thermOuB = new OuDrift(seed ^ 0x2020, 232, 24.3, 48, 158, 335);
-    this.panOu = new OuDrift(seed ^ 0x3030, 0, 21.0, 0.30, -0.50, 0.50);
+    this.thermOuA = new OuDrift(seed ^ 0x1010, 96, 22.0, 16, 74, 126);
+    this.thermOuB = new OuDrift(seed ^ 0x2020, 220, 28.0, 26, 175, 275);
+    this.panOu = new OuDrift(seed ^ 0x3030, 0, 26.0, 0.22, -0.30, 0.30);
 
-    this.buoyLp.setLowpass(7.5, 0.65, this.sr);
-    this.subThermMono.setBandpassNorm(102, 1.15, this.sr);
+    this.tideLp.setLowpass(0.22, 0.65, this.sr);
+    this.subThermMono.setBandpassNorm(96, 0.88, this.sr);
     this.subCutLp.setLowpass(148, INV_SQRT2, this.sr);
 
-    this.upperHpL.setHighpass(152, INV_SQRT2, this.sr);
-    this.upperHpR.setHighpass(152, INV_SQRT2, this.sr);
-    this.upperThermL.setBandpassNorm(228, 1.25, this.sr);
-    this.upperThermR.setBandpassNorm(238, 1.25, this.sr);
-    this.hullLpL.setLowpass(560, 0.70, this.sr);
-    this.hullLpR.setLowpass(560, 0.70, this.sr);
+    this.upperHpL.setHighpass(148, INV_SQRT2, this.sr);
+    this.upperHpR.setHighpass(148, INV_SQRT2, this.sr);
+    this.upperThermL.setBandpassNorm(220, 0.92, this.sr);
+    this.upperThermR.setBandpassNorm(224, 0.92, this.sr);
+    this.glideBpL.setBandpassNorm(345, 0.72, this.sr);
+    this.glideBpR.setBandpassNorm(365, 0.72, this.sr);
+    this.hullLp1L.setLowpass(620, INV_SQRT2, this.sr);
+    this.hullLp1R.setLowpass(620, INV_SQRT2, this.sr);
+    this.hullLp2L.setLowpass(720, 0.68, this.sr);
+    this.hullLp2R.setLowpass(720, 0.68, this.sr);
 
     const dL = Math.round(0.0043 * this.sr);
     const dR = Math.round(0.0071 * this.sr);
-    this.quadApL = new AllpassStage(dL + 8, dL, 0.56);
-    this.quadApR = new AllpassStage(dR + 8, dR, -0.56);
+    this.quadApL = new AllpassStage(dL + 8, dL, 0.42);
+    this.quadApR = new AllpassStage(dR + 8, dR, -0.42);
 
-    this.sonarAtkAlpha = 1 - Math.exp(-1 / (0.032 * this.sr));
-    this.sonarDecMult = Math.exp(-1 / (0.44 * this.sr));
-
-    // Immediate underwater signature cues within first 0.5 - 3.5 seconds!
-    this.bubbleCountdownSamples = Math.floor(this.rng.nextRange(0.4, 1.1) * this.sr);
-    this.keelCountdownSamples = Math.floor(this.rng.nextRange(3.2, 6.5) * this.sr);
-    this.sonarCountdownSamples = Math.floor(this.rng.nextRange(4.8, 8.5) * this.sr);
+    this.abyssSwellCountdown = Math.floor(this.rng.nextRange(16, 30) * this.sr);
   }
 
   public reset(): void {
-    this.buoyLp.reset();
+    this.tideLp.reset();
     this.subThermMono.reset();
     this.subCutLp.reset();
     this.upperHpL.reset();
     this.upperHpR.reset();
     this.upperThermL.reset();
     this.upperThermR.reset();
-    this.hullLpL.reset();
-    this.hullLpR.reset();
+    this.glideBpL.reset();
+    this.glideBpR.reset();
+    this.hullLp1L.reset();
+    this.hullLp1R.reset();
+    this.hullLp2L.reset();
+    this.hullLp2R.reset();
     this.quadApL.reset();
     this.quadApR.reset();
-    this.sonarEnv = 0;
-    this.sonarTarget = 0;
-    this.sonarEchoPending = false;
-    this.bubbleClusterRemaining = 0;
-    this.bubbleCountdownSamples = Math.floor(this.rng.nextRange(0.35, 0.95) * this.sr);
+    this.abyssSwellCountdown = Math.floor(this.rng.nextRange(16, 30) * this.sr);
   }
 
   public updateControl(dtSec: number, deepSleepFactor01 = 0): void {
@@ -372,23 +355,13 @@ export class AbyssPodModule {
     const fUp = this.thermOuB.step(dtSec);
     const pan = this.panOu.step(dtSec);
 
-    this.subThermMono.setBandpassNorm(fSub, 1.15, this.sr);
-    this.upperThermL.setBandpassNorm(fUp * 0.97, 1.25, this.sr);
-    this.upperThermR.setBandpassNorm(fUp * 1.03, 1.25, this.sr);
+    this.subThermMono.setBandpassNorm(fSub, 0.88, this.sr);
+    this.upperThermL.setBandpassNorm(fUp * 0.98, 0.92, this.sr);
+    this.upperThermR.setBandpassNorm(fUp * 1.02, 0.92, this.sr);
 
     const theta = (clamp(pan, -1, 1) + 1) * QUARTER_PI;
     this.eqPanL = Math.cos(theta) * Math.SQRT2;
     this.eqPanR = Math.sin(theta) * Math.SQRT2;
-  }
-
-  private triggerSonarPulse(freqHz: number, amp: number, pan: number): void {
-    this.sonarSin = 0;
-    this.sonarCos = 1;
-    this.sonarEps = 2 * Math.sin((Math.PI * freqHz) / this.sr);
-    this.sonarTarget = amp;
-    const theta = (clamp(pan, -1, 1) + 1) * QUARTER_PI;
-    this.sonarPanL = Math.cos(theta);
-    this.sonarPanR = Math.sin(theta);
   }
 
   public step(
@@ -403,118 +376,58 @@ export class AbyssPodModule {
       return 0;
     }
 
-    // 1. Hydrostatic keel slow pressure stress groan & distant trench resonance (`attack >= 300 ms`!)
-    if (--this.keelCountdownSamples <= 0) {
-      const isWhaleLike = this.rng.next01() < 0.45;
-      const keelHz = isWhaleLike ? this.rng.nextRange(132, 224) : this.rng.nextRange(78, 142);
+    // Rare, non-tonal distant abyssal pressure swell (pure filtered noise, zero pitch/transient!)
+    if (--this.abyssSwellCountdown <= 0) {
       pool.spawn({
         kind: PARTICLE_KIND.HULL_MICRO_CREAK,
-        freqHz: keelHz,
-        q: isWhaleLike ? 5.2 : 3.8,
-        chirpHzPerSec: isWhaleLike ? this.rng.nextRange(-24, -10) : this.rng.nextRange(-9, 8),
-        amp: (isWhaleLike ? 0.115 : 0.095) * weight * (1 - 0.35 * this.deepSoftFactor),
-        attackSec: this.rng.nextRange(0.32, 0.50),
-        decayTauSec: this.rng.nextRange(1.25, 2.05),
-        toneMix: isWhaleLike ? 0.56 : 0.28,
-        pan: this.rng.nextRange(-0.42, 0.42),
+        freqHz: this.rng.nextRange(62, 108),
+        q: 1.75,
+        chirpHzPerSec: 0,
+        amp: 0.055 * weight * (1 - 0.30 * this.deepSoftFactor),
+        attackSec: this.rng.nextRange(0.90, 1.45),
+        decayTauSec: this.rng.nextRange(2.4, 3.6),
+        toneMix: 0.0,
+        pan: this.rng.nextRange(-0.35, 0.35),
         busId: PARTICLE_BUS.MAIN,
         sr: this.sr
       });
-      this.keelCountdownSamples = Math.floor(this.rng.nextShiftedPoisson(7.5, 7.5) * this.sr);
+      this.abyssSwellCountdown = Math.floor(this.rng.nextRange(16, 30) * this.sr);
     }
 
-    // 2. Clustered rising cold-seep bubbles outside porthole (staggered 2-5 bubble streams!)
-    if (--this.bubbleCountdownSamples <= 0) {
-      if (this.bubbleClusterRemaining <= 0) {
-        this.bubbleClusterRemaining = 3 + Math.floor(this.rng.next01() * 4);
-        this.bubbleClusterPan = this.rng.nextRange(-0.55, 0.55);
-      }
-      const bHz = this.rng.nextRange(220, 640);
-      const durTau = this.rng.nextRange(0.030, 0.062);
-      pool.spawn({
-        kind: PARTICLE_KIND.MINNAERT_BUBBLE,
-        freqHz: bHz,
-        q: 5.8,
-        chirpHzPerSec: (bHz * 0.105) / durTau,
-        amp: this.rng.nextRange(0.115, 0.175) * weight * (1 - 0.42 * this.deepSoftFactor),
-        attackSec: 0.0055,
-        decayTauSec: durTau,
-        toneMix: 0.86,
-        pan: clamp(this.bubbleClusterPan + this.rng.nextRange(-0.14, 0.14), -0.75, 0.75),
-        busId: PARTICLE_BUS.MAIN,
-        sr: this.sr
-      });
-      this.bubbleClusterRemaining--;
-      if (this.bubbleClusterRemaining > 0) {
-        this.bubbleCountdownSamples = Math.floor(this.rng.nextRange(0.075, 0.18) * this.sr);
-      } else {
-        const sleepStretch = 1 + 1.4 * this.deepSoftFactor;
-        this.bubbleCountdownSamples = Math.floor(
-          this.rng.nextShiftedPoisson(1.0 * sleepStretch, 1.6 * sleepStretch) * this.sr
-        );
-      }
-    }
-
-    // 3. Soft passive bathyscaphe liquid hydrophone echo (automatically silent during deep sleep!)
-    if (this.deepSoftFactor < 0.72) {
-      if (--this.sonarCountdownSamples <= 0) {
-        const soft = (1 - this.deepSoftFactor / 0.75) * weight;
-        const basePing = this.rng.nextRange(585, 645);
-        this.triggerSonarPulse(basePing, 0.068 * soft, this.rng.nextRange(-0.35, 0.35));
-        this.sonarEchoPending = true;
-        this.sonarEchoCountdown = Math.floor(this.rng.nextRange(0.72, 0.96) * this.sr);
-        this.sonarCountdownSamples = Math.floor(this.rng.nextShiftedPoisson(12.0, 8.0) * this.sr);
-      } else if (this.sonarEchoPending && --this.sonarEchoCountdown <= 0) {
-        this.sonarEchoPending = false;
-        const soft = (1 - this.deepSoftFactor / 0.75) * weight;
-        this.triggerSonarPulse(596, 0.032 * soft, -this.sonarPanL * 0.4);
-      }
-    }
-
-    let sonarL = 0;
-    let sonarR = 0;
-    if (this.sonarEnv > 1e-6 || this.sonarTarget > 1e-6) {
-      this.sonarTarget *= this.sonarDecMult;
-      if (this.sonarTarget < DENORMAL_EPS) this.sonarTarget = 0;
-      this.sonarEnv += this.sonarAtkAlpha * (this.sonarTarget - this.sonarEnv);
-      if (this.sonarEnv < DENORMAL_EPS) this.sonarEnv = 0;
-
-      const s = this.sonarSin + this.sonarEps * this.sonarCos;
-      const c = this.sonarCos - this.sonarEps * s;
-      this.sonarSin = s;
-      this.sonarCos = c;
-      const out = s * this.sonarEnv;
-      sonarL = out * this.sonarPanL;
-      sonarR = out * this.sonarPanR;
-    }
-
-    // 4. Non-Gaussian buoyancy turbulence envelope
+    // Ultra-slow deep-tide breath (smooth ocean weight, <= +-1 dB stability)
     this.buoyCore.step();
-    const buoy = this.buoyLp.process(this.buoyCore.white * 2.2);
-    const fluidEnv = 0.72 + 0.56 * buoy * buoy;
+    const tide = this.tideLp.process(this.buoyCore.brown * 1.8);
+    const fluidEnv = 0.90 + 0.12 * clamp(tide, -1, 1);
 
     const pL = this.flowL.step();
     const pR = this.flowR.step();
-    const sL = (pL * 0.46 + this.flowL.brown * 0.54) * fluidEnv;
-    const sR = (pR * 0.46 + this.flowR.brown * 0.54) * fluidEnv;
+    const sL = (pL * 0.32 + this.flowL.brown * 0.68) * fluidEnv;
+    const sR = (pR * 0.32 + this.flowR.brown * 0.68) * fluidEnv;
 
-    // Strictly <150 Hz forced MONO thermocline bed
+    // Layer A: Strictly <148 Hz forced MONO hydrostatic abyssal floor
     const monoSrc = 0.5 * (sL + sR);
     const subMono =
-      this.subCutLp.process(this.subThermMono.process(monoSrc) * 0.72 + monoSrc * 0.28) *
-      0.34 *
+      this.subCutLp.process(this.subThermMono.process(monoSrc) * 0.68 + monoSrc * 0.32) *
+      0.38 *
       weight;
 
-    // >150 Hz quadrature allpass spatial diffusion + equal-power current drift + hydrophone echo
-    const upL = this.hullLpL.process(
-      this.upperThermL.process(this.upperHpL.process(sL)) * 0.78 + this.upperHpL.hp * 0.22
-    );
-    const upR = this.hullLpR.process(
-      this.upperThermR.process(this.upperHpR.process(sR)) * 0.78 + this.upperHpR.hp * 0.22
-    );
+    // Layer B: Velvety titanium/acrylic hull-filtered underwater current wash (>148 Hz rolled off ~620 Hz)
+    const hpL = this.upperHpL.process(sL);
+    const hpR = this.upperHpR.process(sR);
+    const rawUpL =
+      this.upperThermL.process(hpL) * 0.66 +
+      this.glideBpL.process(hpL) * 0.28 +
+      this.upperHpL.hp * 0.06;
+    const rawUpR =
+      this.upperThermR.process(hpR) * 0.66 +
+      this.glideBpR.process(hpR) * 0.28 +
+      this.upperHpR.hp * 0.06;
 
-    const diffL = this.quadApL.process(upL) * this.eqPanL * 0.44 * weight + sonarL;
-    const diffR = this.quadApR.process(upR) * this.eqPanR * 0.44 * weight + sonarR;
+    const upL = this.hullLp2L.process(this.hullLp1L.process(rawUpL));
+    const upR = this.hullLp2R.process(this.hullLp1R.process(rawUpR));
+
+    const diffL = this.quadApL.process(upL) * this.eqPanL * 0.52 * weight;
+    const diffR = this.quadApR.process(upR) * this.eqPanR * 0.52 * weight;
 
     const mid = 0.5 * (diffL + diffR);
     const side = 0.5 * (diffL - diffR) * stereoWidth;
