@@ -569,7 +569,9 @@ export class AbyssDspCore {
     this.subBedSmoother = new OnePoleSmoother(this.layerMix.subBed, 0.04, this.sr);
 
     const initSleep = normalizeSceneId(this.config.sleepScene);
-    const initShield = normalizeSceneId(this.config.shieldScene);
+    const initShield = this.config.autoMorphShieldScene
+      ? normalizeSceneId(this.config.shieldScene)
+      : initSleep;
     this.sleepBank = new PodSceneVoiceBank(this.sr, initSleep, seed ^ 0x1000);
     this.shieldBank = new PodSceneVoiceBank(this.sr, initShield, seed ^ 0x2000);
 
@@ -777,7 +779,10 @@ export class AbyssDspCore {
         this.alarmSnoozeUntilMs = null;
       }
       this.sleepBank.setTargetScene(this.auditionScene ?? this.config.sleepScene, imm);
-      this.shieldBank.setTargetScene(this.config.shieldScene, imm);
+      this.shieldBank.setTargetScene(
+        this.config.autoMorphShieldScene ? this.config.shieldScene : this.config.sleepScene,
+        imm
+      );
       if (imm) {
         this.masterVolSmoother.snap(this.config.masterVolume);
       } else {
@@ -985,6 +990,9 @@ export class AbyssDspCore {
 
     const evalWallMs = this.estimateCurrentWallMs();
     const ev = evaluateTimelineAt(evalWallMs, this.resolvedTimeline, this.config);
+    if (!this.config.autoMorphShieldScene) {
+      ev.morphMix = 0;
+    }
     this.timelineEval = ev;
 
     if (!this.offlineMode && !this.timeWarpActive) {
@@ -1015,8 +1023,10 @@ export class AbyssDspCore {
 
     // Scene-tailored Layer 1 sub-bed headroom: lets each pod's signature textures shine upfront
     // during fall-asleep/audition while building full anti-footstep sub armor during morning shield!
+    const effectiveMorph =
+      !this.config.autoMorphShieldScene || this.auditionScene !== null ? 0 : ev.morphMix;
     const activePodForSub =
-      ev.morphMix >= 0.5 && !this.auditionScene
+      effectiveMorph >= 0.5
         ? this.shieldBank.currentScene
         : this.sleepBank.currentScene;
     const baseSubProfile =
@@ -1026,7 +1036,7 @@ export class AbyssDspCore {
           ? 0.44
           : activePodForSub === 'train'
             ? 0.36
-            : 0.42;
+            : 0.78;
     const shieldBoost01 =
       this.auditionScene !== null
         ? 0
@@ -1039,7 +1049,6 @@ export class AbyssDspCore {
     if (snap) this.subSceneScaleSmoother.snap(subScaleTarget);
     else this.subSceneScaleSmoother.setTarget(subScaleTarget);
 
-    const effectiveMorph = this.auditionScene !== null ? 0 : ev.morphMix;
     // Quintic S-curve gain & Bottom-Up morph targets
     const targetGain = dbToGain(ev.targetDb);
     if (snap) {
@@ -1103,7 +1112,7 @@ export class AbyssDspCore {
     this.sleepBank.updateControl(dtSec, this.macroWeather, deepFactor01);
     if (
       this.shieldBank.currentScene !== this.sleepBank.currentScene ||
-      ev.morphMix > 0.001 ||
+      effectiveMorph > 0.001 ||
       this.shieldBank.isCrossfading
     ) {
       this.shieldBank.updateControl(dtSec, this.macroWeather, deepFactor01);
@@ -1122,7 +1131,7 @@ export class AbyssDspCore {
     if (mask & 256) this.natChime.updateControl(this.macroWeather, deepFactor01);
 
     // Smoothly morph Householder 4x4 FDN Reverb RT60 & damping (only recompute exp/pow when changed)
-    const revMorph = this.auditionScene !== null ? 0 : ev.morphMix;
+    const revMorph = effectiveMorph;
     if (
       snap ||
       this.sleepBank.currentScene !== this.lastReverbSleep ||

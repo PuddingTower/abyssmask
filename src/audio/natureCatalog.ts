@@ -13,32 +13,32 @@ export const NATURE_TRACKS: NatureTrackMeta[] = [
   {
     id: 'rain-tent',
     name: '雨打帆布帐篷',
-    subtitle: 'Marshall-Palmer 幂律雨滴 · 圆膜三模态醇厚鼓振',
+    subtitle: '阻尼接触冲量雨滴 · 圆膜醇厚鼓振与微脉动雨幕',
     group: 'rain',
-    physicsModel: '2D Damped Circular Membrane (3-Mode) + Minnaert Chirp + <1650Hz Water Film',
-    freqRange: '95–1650 Hz',
+    physicsModel: '2D Damped Circular Membrane (Pure Modal, Zero Bubble) + Soft Contact Impulse + <1820Hz Curtain',
+    freqRange: '94–1820 Hz',
     sleepSensitive: false,
-    realismScore: '94%'
+    realismScore: '95%'
   },
   {
     id: 'rain-window',
     name: '雨打木窗玻璃',
-    subtitle: '钢化薄板脆响 · 胡桃木框次级共振与双层隔声',
+    subtitle: '双层夹胶车窗柔叩 · 胡桃木框共鸣与低通雨幕',
     group: 'rain',
-    physicsModel: 'Clamped Thin-Plate Bending Modes + Walnut Frame Resonance + Double-Glaze LPF',
-    freqRange: '260–2350 Hz',
+    physicsModel: 'Laminated Double-Glaze Damped Tap (680–1420Hz) + Walnut Frame Resonance + <1660Hz Curtain',
+    freqRange: '135–1660 Hz',
     sleepSensitive: false,
-    realismScore: '92%'
+    realismScore: '94%'
   },
   {
     id: 'rain-forest',
     name: '深林阔叶中雨',
-    subtitle: '多级柔性叶面拍击 · 树冠重滴与 <2.8kHz 漫射雨幕',
+    subtitle: '湿润柔性叶面轻拍 · 树冠重滴与温润散射雨幕',
     group: 'rain',
-    physicsModel: 'Broadleaf Viscoelastic Impact + Canopy Drip Accents + <2.8kHz Canopy Rolloff',
-    freqRange: '380–2750 Hz',
+    physicsModel: 'Broadleaf Damped Modal Impact (Zero Bubble) + Canopy Heavy Drips + <2160Hz Curtain',
+    freqRange: '150–2160 Hz',
     sleepSensitive: false,
-    realismScore: '91%'
+    realismScore: '93%'
   },
   {
     id: 'sleeper-train',
@@ -53,12 +53,12 @@ export const NATURE_TRACKS: NatureTrackMeta[] = [
   {
     id: 'campfire',
     name: '岩檐暖炉木柴',
-    subtitle: '热浮力羽流舔舐 · 熟睡自动关炉门压柔松脂微裂',
+    subtitle: '热浮力羽流舔舐 · 熟睡自动关炉门压柔温润微裂',
     group: 'pod',
-    physicsModel: 'Farnell 3-Subsystem Buoyancy Plume + Pyrolysis Steam + Hawkes Soft Crackle',
-    freqRange: '45–2300 Hz',
+    physicsModel: 'Farnell 3-Subsystem Buoyancy Plume + Warm Steam (<1350Hz) + Soft Modal Crackle',
+    freqRange: '45–1420 Hz',
     sleepSensitive: true,
-    realismScore: '90%'
+    realismScore: '92%'
   },
   {
     id: 'blizzard-wind',
@@ -72,13 +72,13 @@ export const NATURE_TRACKS: NatureTrackMeta[] = [
   },
   {
     id: 'mountain-stream',
-    name: '山涧气泡清溪',
-    subtitle: '幂律 Minnaert 上滑气泡合唱腔 · 岩石浅腔扩散',
+    name: '山涧溪流清响',
+    subtitle: '温润水涡湍流底床 · 短阻尼深水微腔轻滴',
     group: 'nature',
-    physicsModel: 'Power-Law Minnaert Bubble Chorus (+7.5% Chirp) + Rock Cavity Allpass Waveguide',
-    freqRange: '180–2850 Hz',
+    physicsModel: 'Drifting Eddy Turbulence Bands + Physically Damped Water Cavities (320–960Hz, tau<=8.8ms)',
+    freqRange: '140–1560 Hz',
     sleepSensitive: false,
-    realismScore: '89%'
+    realismScore: '93%'
   },
   {
     id: 'distant-thunder',
@@ -149,11 +149,11 @@ export const SOUND_PRESETS: SoundPreset[] = [
     podId: 'train',
     name: '雨夜软卧舱',
     subtitle: '胡桃木夜行包厢 · 王牌催眠',
-    description: '25m 钢轨双转向架四拍节律 da-dum...da-dum + 双层钢化车窗斜雨脆点 + 桥梁隧道低频呼吸 + 云后远雷，同化早间脚步声王牌配方',
-    signatureTags: ['25m 钢轨四拍', '斜雨打车窗', '木厢温润共鸣', '云后远雷'],
+    description: '25m 钢轨双转向架四拍节律 da-dum...da-dum + 双层夹胶车窗柔叩雨点 + 桥梁隧道低频呼吸 + 云后远雷，同化早间脚步声王牌配方',
+    signatureTags: ['25m 钢轨四拍', '夹胶窗柔雨', '木厢温润共鸣', '云后远雷'],
     sleepScene: 'train',
-    shieldScene: 'abyss',
-    natureMix: { 'rain-window': 0.64, 'distant-thunder': 0.24 },
+    shieldScene: 'train',
+    natureMix: { 'rain-window': 0.50, 'distant-thunder': 0.22 },
     defaultLampLevel: 0.52,
     defaultWeatherIntensity: 0.74
   },
@@ -175,11 +175,11 @@ export const SOUND_PRESETS: SoundPreset[] = [
     podId: 'tent',
     name: '深林雨夜帐篷',
     subtitle: '双坡帆布庇护营 · 包裹庇护',
-    description: '圆膜三模态醇厚帆布雨滴鼓点 + 银杉阔叶密雨 + 岩檐暖炉木柴羽流与柔化松脂微裂 + 远山闷雷，填满 95–240 Hz 温暖近场包裹感',
-    signatureTags: ['帆布鼓膜雨滴', '冷杉林雨', '岩檐篝火', '紧致吸音近场'],
+    description: '圆膜阻尼帆布雨滴鼓点 + 银杉阔叶柔雨 + 岩檐暖炉木柴羽流与温润微裂 + 远山闷雷，填满 92–240 Hz 温暖近场包裹感',
+    signatureTags: ['帆布鼓膜雨滴', '冷杉柔雨', '岩檐篝火', '紧致吸音近场'],
     sleepScene: 'tent',
-    shieldScene: 'abyss',
-    natureMix: { 'rain-forest': 0.46, campfire: 0.48, 'distant-thunder': 0.22 },
+    shieldScene: 'tent',
+    natureMix: { 'rain-forest': 0.42, campfire: 0.44, 'distant-thunder': 0.21 },
     defaultLampLevel: 0.50,
     defaultWeatherIntensity: 0.75
   }

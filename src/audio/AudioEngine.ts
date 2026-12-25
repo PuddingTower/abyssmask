@@ -676,6 +676,16 @@ export class AudioEngine {
     } catch {
       this.ctx = new AudioCtx({ latencyHint: 'playback' });
     }
+    const createdCtx = this.ctx;
+    createdCtx.addEventListener('statechange', () => {
+      if (
+        this.isPlaying &&
+        this.ctx === createdCtx &&
+        (createdCtx.state === 'suspended' || (createdCtx.state as string) === 'interrupted')
+      ) {
+        void createdCtx.resume();
+      }
+    });
     this.workletModuleLoaded = false;
     return this.ctx;
   }
@@ -982,10 +992,14 @@ export class AudioEngine {
   }
 
   private syncMediaSessionMetadata(ev: TimelineEval): void {
-    if (ev.stage === this.lastMediaStage) return;
-    this.lastMediaStage = ev.stage;
-    const dominantRaw = ev.morphMix >= 0.5 ? this.config.shieldScene : this.config.sleepScene;
+    const dominantRaw =
+      this.config.autoMorphShieldScene && ev.morphMix >= 0.5
+        ? this.config.shieldScene
+        : this.config.sleepScene;
     const dominant = normalizeSceneId(dominantRaw);
+    const mediaKey = `${ev.stage}:${dominant}`;
+    if (mediaKey === this.lastMediaStage) return;
+    this.lastMediaStage = mediaKey;
     const sceneMeta = SCENE_CATALOG[dominant];
     this.keepAlive.updateMetadata(
       `AbyssMask · ${ev.stageLabel}`,

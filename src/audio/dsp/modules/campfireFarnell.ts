@@ -72,12 +72,12 @@ export class CampfireFarnellModule {
     this.hearthModeA.setBandpassNorm(86, 1.35, this.sr);
     this.hearthModeB.setBandpassNorm(156, 1.25, this.sr);
 
-    this.steamBpL.setBandpassNorm(1320, 0.88, this.sr);
-    this.steamBpR.setBandpassNorm(1480, 0.88, this.sr);
+    this.steamBpL.setBandpassNorm(950, 0.88, this.sr);
+    this.steamBpR.setBandpassNorm(1020, 0.88, this.sr);
 
-    this.doorCutoffSmoother = new OnePoleSmoother(2850, 0.12, this.sr);
-    this.doorLpL.setLowpass(2850, INV_SQRT2, this.sr);
-    this.doorLpR.setLowpass(2850, INV_SQRT2, this.sr);
+    this.doorCutoffSmoother = new OnePoleSmoother(1950, 0.12, this.sr);
+    this.doorLpL.setLowpass(1950, INV_SQRT2, this.sr);
+    this.doorLpR.setLowpass(1950, INV_SQRT2, this.sr);
 
     this.hawkesDecayPerSample = Math.exp(-1 / (0.145 * this.sr));
     this.checkStepSamples = Math.max(24, Math.floor(0.004 * this.sr));
@@ -102,41 +102,43 @@ export class CampfireFarnellModule {
     const sDrift = this.steamOu.step(dtSec);
     const fDrift = this.flameOu.step(dtSec);
 
-    this.densityScale = isProtectedSleepStage ? 0.28 : 1.15;
-    this.doorCutoffSmoother.setTarget(isProtectedSleepStage ? 1450 : 2850);
+    this.densityScale = isProtectedSleepStage ? 0.20 : 0.62;
+    this.doorCutoffSmoother.setTarget(isProtectedSleepStage ? 1250 : 1950);
 
-    const steamCenter = clamp(1340 + 480 * sDrift, 650, 2300);
+    const steamCenter = clamp(980 + 260 * sDrift, 620, 1350);
     this.steamBpL.setBandpassNorm(steamCenter * 0.96, 0.88, this.sr);
     this.steamBpR.setBandpassNorm(steamCenter * 1.04, 0.88, this.sr);
 
-    this.steamGain = clamp((0.40 + 0.24 * sDrift) * (isProtectedSleepStage ? 0.65 : 1.0), 0.14, 0.72);
-    this.flameGain = clamp(0.84 + 0.26 * fDrift, 0.56, 1.15);
+    this.steamGain = clamp((0.36 + 0.20 * sDrift) * (isProtectedSleepStage ? 0.62 : 0.90), 0.12, 0.56);
+    this.flameGain = clamp(0.84 + 0.24 * fDrift, 0.56, 1.12);
   }
 
   private maybeSpawnHawkesCrackle(pool: SoaParticlePool): void {
-    const muBaseHz = 2.05;
-    const lambdaHz = clamp((muBaseHz + this.hawkesExc) * this.densityScale, 0.18, 12.5);
+    const muBaseHz = 1.65;
+    const lambdaHz = clamp((muBaseHz + this.hawkesExc) * this.densityScale, 0.16, 8.5);
     const pFire = lambdaHz * this.checkDtSec;
 
     if (this.rng.next01() < pFire) {
-      this.hawkesExc = Math.min(9.0, this.hawkesExc + 3.6 * this.densityScale);
+      this.hawkesExc = Math.min(6.0, this.hawkesExc + 2.8 * this.densityScale);
 
       const u = this.rng.next01();
-      const freqHz = clamp(540 + 1380 * Math.pow(u, 1.2), 500, 1940);
-      const attackSec = 0.0031 + 0.0017 * this.rng.next01();
-      const decayTauSec = 0.010 + 0.014 * (1 - u);
-      const amp = (0.095 + 0.098 * this.rng.next01()) * (this.densityScale < 0.5 ? 0.72 : 1.0);
+      const freqHz = clamp(380 + 1040 * Math.pow(u, 1.25), 380, 1420);
+      const attackSec = 0.00055;
+      const decayTauSec = 0.009 + 0.012 * (1 - u);
+      const amp = (0.078 + 0.072 * this.rng.next01()) * (this.densityScale < 0.4 ? 0.72 : 1.0);
 
       pool.spawn({
         kind: PARTICLE_KIND.RESIN_CRACKLE,
         freqHz,
-        q: 2.5 + 1.5 * u,
-        chirpHzPerSec: -120,
+        q: 2.0 + 1.1 * u,
+        chirpHzPerSec: 0,
         amp,
         attackSec,
         decayTauSec,
-        toneMix: 0.08,
-        impulseKick: 0.36,
+        toneMix: 0,
+        excDecaySec: 0.0024,
+        noiseLpAlpha: 0.32,
+        impulseKick: 0.30,
         pan: this.rng.nextRange(-0.28, 0.42),
         busId: PARTICLE_BUS.FIRE,
         sr: this.sr,
@@ -183,13 +185,13 @@ export class CampfireFarnellModule {
       0.52 *
       weight;
 
-    const stL = this.steamBpL.process(this.steamCoreL.step()) * this.steamGain * 0.18 * weight;
-    const stR = this.steamBpR.process(this.steamCoreR.step()) * this.steamGain * 0.18 * weight;
+    const stL = this.steamBpL.process(this.steamCoreL.step()) * this.steamGain * 0.11 * weight;
+    const stR = this.steamBpR.process(this.steamCoreR.step()) * this.steamGain * 0.11 * weight;
 
     const crkLpL = this.doorLpL.process(fireParticleBusLR[0]);
     const crkLpR = this.doorLpR.process(fireParticleBusLR[1]);
-    const crkSafeL = fastTanh(crkLpL * 2.55) * 0.44 * weight;
-    const crkSafeR = fastTanh(crkLpR * 2.55) * 0.44 * weight;
+    const crkSafeL = fastTanh(crkLpL * 2.15) * 0.26 * weight;
+    const crkSafeR = fastTanh(crkLpR * 2.15) * 0.26 * weight;
 
     const midHighL = stL + crkSafeL;
     const midHighR = stR + crkSafeR;

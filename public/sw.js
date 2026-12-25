@@ -1,4 +1,4 @@
-const CACHE_NAME = 'abyssmask-v4.2';
+const CACHE_NAME = 'abyssmask-v4.3';
 const CORE_ASSETS = [
   './',
   './index.html',

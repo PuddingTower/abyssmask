@@ -217,6 +217,10 @@ export function evaluateTimelineAt(
     morphMix = 1;
   }
 
+  if (!config.autoMorphShieldScene) {
+    morphMix = 0;
+  }
+
   const deltaFromDeepDb = Math.max(0, targetDb - config.deepDb);
   const rampMin = Math.max(0.1, timeline.effectiveRampMin);
   const avgSlopeDbPerMin = normalizeZero(timeline.deltaDb / rampMin);

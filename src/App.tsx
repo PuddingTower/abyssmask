@@ -251,10 +251,14 @@ export default function App() {
       ...DEFAULT_CONFIG,
       ...(persisted.config ?? {})
     };
+    const autoMorphShieldScene = Boolean(merged.autoMorphShieldScene);
+    const sleepScene = normalizeSceneId(merged.sleepScene);
+    const shieldScene = autoMorphShieldScene ? normalizeSceneId(merged.shieldScene) : sleepScene;
     return {
       ...merged,
-      sleepScene: normalizeSceneId(merged.sleepScene),
-      shieldScene: normalizeSceneId(merged.shieldScene)
+      autoMorphShieldScene,
+      sleepScene,
+      shieldScene
     };
   });
   const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile>(
@@ -311,6 +315,17 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
   const impulseStartRef = useRef<number>(0);
+  const wakeGuardUntilRef = useRef<number>(0);
+  const configRef = useRef<SleepScheduleConfig>(config);
+  configRef.current = config;
+  const layerMixRef = useRef<LayerMix>(layerMix);
+  layerMixRef.current = layerMix;
+  const natureMixRef = useRef<NatureMix>(natureMix);
+  natureMixRef.current = natureMix;
+
+  const armWakeGuard = useCallback((ms = 700) => {
+    wakeGuardUntilRef.current = Math.max(wakeGuardUntilRef.current, performance.now() + ms);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setRoomToast(msg);
@@ -534,11 +549,15 @@ export default function App() {
     }
   }, [hudImmersive, canAutoHideHud]);
 
-  // Initialize Pure-Code Physical Audio Engine
+  // Initialize Pure-Code Physical Audio Engine synced with persisted user settings
   useEffect(() => {
     const engine = new AudioEngine({
       onStateChange: (next) => setAudioState(next)
     });
+    engine.updateConfig(config);
+    engine.setHardwareProfile(hardwareProfile);
+    engine.setLayerMix(layerMix);
+    engine.setPeqBands(peqBands);
     engine.setOcclusion(roomProps.curtainClose);
     engine.setWeatherIntensity(roomProps.weatherIntensity);
     engine.setNatureMix(natureMix);
@@ -569,16 +588,17 @@ export default function App() {
 
   const effectiveDisplayScene: PodSceneId = useMemo(() => {
     if (audioState.auditionScene) return audioState.auditionScene;
-    if (audioState.isPlaying && audioState.timeline) {
+    if (config.autoMorphShieldScene && audioState.isPlaying && audioState.timeline) {
       return normalizeSceneId(
         audioState.timeline.morphMix >= 0.5 ? config.shieldScene : config.sleepScene
       );
     }
-    return previewScene;
+    return normalizeSceneId(config.autoMorphShieldScene ? previewScene : config.sleepScene);
   }, [
     audioState.auditionScene,
     audioState.isPlaying,
     audioState.timeline,
+    config.autoMorphShieldScene,
     config.shieldScene,
     config.sleepScene,
     previewScene
@@ -615,10 +635,11 @@ export default function App() {
         roomProps
       });
     } else if (audioState.isPlaying && audioState.timeline) {
+      const morphAllowed = Boolean(config.autoMorphShieldScene);
       visual.setState({
         scene: config.sleepScene,
-        secondaryScene: config.shieldScene,
-        morphMix: audioState.timeline.morphMix,
+        secondaryScene: morphAllowed ? config.shieldScene : config.sleepScene,
+        morphMix: morphAllowed ? audioState.timeline.morphMix : 0,
         dimming,
         fpsCap,
         lowEnergy: audioState.lowBandEnergy,
@@ -627,9 +648,12 @@ export default function App() {
         roomProps
       });
     } else {
+      const idleScene = config.autoMorphShieldScene
+        ? previewScene
+        : normalizeSceneId(config.sleepScene);
       visual.setState({
-        scene: previewScene,
-        secondaryScene: previewScene,
+        scene: idleScene,
+        secondaryScene: idleScene,
         morphMix: 0,
         dimming,
         fpsCap,
@@ -643,6 +667,7 @@ export default function App() {
     visualMode,
     displayMode,
     previewScene,
+    config.autoMorphShieldScene,
     config.sleepScene,
     config.shieldScene,
     audioState.auditionScene,
@@ -673,11 +698,20 @@ export default function App() {
   ]);
 
   const handleConfigChange = useCallback((patch: Partial<SleepScheduleConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...patch };
-      audioRef.current?.updateConfig(next);
-      return next;
-    });
+    const prev = configRef.current;
+    const next: SleepScheduleConfig = { ...prev, ...patch };
+    const allowMorph = Boolean(next.autoMorphShieldScene);
+    const sleepPod = normalizeSceneId(next.sleepScene);
+    next.sleepScene = sleepPod;
+    next.shieldScene = allowMorph ? normalizeSceneId(next.shieldScene) : sleepPod;
+    configRef.current = next;
+    setConfig(next);
+    if (!allowMorph) {
+      setSceneEditSlot('sleep');
+      setPreviewScene(sleepPod);
+      audioRef.current?.setAuditionScene(null);
+    }
+    audioRef.current?.updateConfig(next);
   }, []);
 
   const handleHardwareChange = useCallback((profile: HardwareProfile) => {
@@ -686,33 +720,34 @@ export default function App() {
   }, []);
 
   const handleLayerMixChange = useCallback((patch: Partial<LayerMix>) => {
-    setLayerMix((prev) => {
-      const next = { ...prev, ...patch };
-      audioRef.current?.setLayerMix(next);
-      return next;
-    });
+    const next: LayerMix = { ...layerMixRef.current, ...patch };
+    layerMixRef.current = next;
+    setLayerMix(next);
+    audioRef.current?.setLayerMix(next);
   }, []);
 
   const handleNatureTrackChange = useCallback(
     async (id: NatureTrackId, value: number) => {
-      setNatureMix((prev) => {
-        const next: NatureMix = { ...prev, [id]: value };
-        if (value <= 0.005) delete next[id];
-        audioRef.current?.setNatureMix(next);
-        return next;
-      });
+      const next: NatureMix = { ...natureMixRef.current, [id]: value };
+      if (value <= 0.005) delete next[id];
+      natureMixRef.current = next;
+      setNatureMix(next);
+      audioRef.current?.setNatureMix(next);
       if (value > 0.01 && !audioState.isPlaying && audioRef.current) {
         audioRef.current.setOcclusion(roomProps.curtainClose);
-        await audioRef.current.start(config, hardwareProfile, layerMix, peqBands);
+        await audioRef.current.start(configRef.current, hardwareProfile, layerMixRef.current, peqBands);
       }
     },
-    [audioState.isPlaying, config, hardwareProfile, layerMix, peqBands, roomProps.curtainClose]
+    [audioState.isPlaying, hardwareProfile, peqBands, roomProps.curtainClose]
   );
 
   const handleApplyPreset = useCallback(
     async (preset: SoundPreset) => {
+      if (performance.now() < wakeGuardUntilRef.current) return;
       const sleepPod = normalizeSceneId(preset.sleepScene);
-      const shieldPod = normalizeSceneId(preset.shieldScene);
+      const shieldPod = config.autoMorphShieldScene
+        ? normalizeSceneId(preset.shieldScene)
+        : sleepPod;
       const nextConfig: SleepScheduleConfig = {
         ...config,
         sleepScene: sleepPod,
@@ -752,6 +787,7 @@ export default function App() {
   }, []);
 
   const handleTogglePlay = useCallback(async () => {
+    if (performance.now() < wakeGuardUntilRef.current) return;
     const engine = audioRef.current;
     if (!engine) return;
     if (audioState.isPlaying) {
@@ -932,23 +968,30 @@ export default function App() {
   // Direct bespoke acoustic + visual binding whenever any of the 4 flagship pods is clicked!
   const handleSceneChip = useCallback(
     (sceneId: SceneId) => {
+      if (performance.now() < wakeGuardUntilRef.current) return;
       const podId = normalizeSceneId(sceneId);
       const preset = POD_PRESET_MAP[podId];
       setPreviewScene(podId);
 
-      // Apply full bespoke soundscape recipe + tailored lighting/weather mood immediately!
-      const nextNature = { ...preset.natureMix };
-      setNatureMix(nextNature);
-      setRoomProps((prev) => ({
-        ...prev,
-        lampLevel: preset.defaultLampLevel,
-        weatherIntensity: preset.defaultWeatherIntensity
-      }));
-      audioRef.current?.setNatureMix(nextNature);
-      audioRef.current?.setWeatherIntensity(preset.defaultWeatherIntensity);
+      if (!config.autoMorphShieldScene || sceneEditSlot === 'sleep') {
+        // Apply full bespoke soundscape recipe + tailored lighting/weather mood only for sleep slot!
+        const nextNature = { ...preset.natureMix };
+        natureMixRef.current = nextNature;
+        setNatureMix(nextNature);
+        setRoomProps((prev) => ({
+          ...prev,
+          lampLevel: preset.defaultLampLevel,
+          weatherIntensity: preset.defaultWeatherIntensity
+        }));
+        audioRef.current?.setNatureMix(nextNature);
+        audioRef.current?.setWeatherIntensity(preset.defaultWeatherIntensity);
 
-      if (sceneEditSlot === 'sleep') {
-        handleConfigChange({ sleepScene: podId });
+        handleConfigChange(
+          config.autoMorphShieldScene
+            ? { sleepScene: podId }
+            : { sleepScene: podId, shieldScene: podId }
+        );
+        setSceneEditSlot('sleep');
         audioRef.current?.setAuditionScene(null);
         showToast(`${preset.name} · ${preset.signatureTags.slice(0, 3).join(' + ')}`);
       } else {
@@ -961,7 +1004,7 @@ export default function App() {
         }
       }
     },
-    [audioState.isPlaying, handleConfigChange, sceneEditSlot, showToast]
+    [audioState.isPlaying, config.autoMorphShieldScene, handleConfigChange, sceneEditSlot, showToast]
   );
 
   const handleToggleVisualMode = useCallback(() => {
@@ -1022,16 +1065,18 @@ export default function App() {
   }, []);
 
   const handleDismissAlarm = useCallback(() => {
+    armWakeGuard(700);
     audioRef.current?.stopAlarm();
     showToast('唤醒闹钟已关闭');
-  }, [showToast]);
+  }, [armWakeGuard, showToast]);
 
   const handleSnoozeAlarm = useCallback(
     (minutes: number) => {
+      armWakeGuard(700);
       audioRef.current?.snoozeAlarm(minutes);
       showToast(`已贪睡 ${minutes} 分钟 · 护盾持续运行，到点再次持续响铃`);
     },
-    [showToast]
+    [armWakeGuard, showToast]
   );
 
   const slopeOk = activeEval.peakSlopeDbPerMin <= 0.5;
@@ -1058,6 +1103,43 @@ export default function App() {
         className={`hud-scrim ${displayMode === 'dim' ? 'dimmed' : ''} ${hudImmersive ? 'immersive' : ''}`}
       />
 
+      {hudImmersive &&
+        displayMode !== 'blackout' &&
+        !drawerOpen &&
+        !onboardingOpen &&
+        !audioState.alarmRinging && (
+          <div
+            className="immersive-wake-shield"
+            aria-label="轻点唤醒面板"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onTouchStart={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onPointerUp={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              armWakeGuard(700);
+              resetHudIdleTimer();
+            }}
+            onTouchEnd={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              armWakeGuard(700);
+              resetHudIdleTimer();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              armWakeGuard(700);
+              resetHudIdleTimer();
+            }}
+          />
+        )}
+
       {roomToast && (
         <div className="room-toast" role="status" aria-live="polite">
           {roomToast}
@@ -1072,6 +1154,36 @@ export default function App() {
 
       <div
         className={`hud-root ${displayMode === 'dim' ? 'mode-dim' : ''} ${hudImmersive ? 'immersive' : ''}`}
+        onPointerDownCapture={(e) => {
+          if (performance.now() < wakeGuardUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onPointerUpCapture={(e) => {
+          if (performance.now() < wakeGuardUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onTouchStartCapture={(e) => {
+          if (performance.now() < wakeGuardUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onTouchEndCapture={(e) => {
+          if (performance.now() < wakeGuardUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onClickCapture={(e) => {
+          if (performance.now() < wakeGuardUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
       >
         {/* Top bar */}
         <header
@@ -1358,7 +1470,9 @@ export default function App() {
               <div className="card-title">四阶段脱敏曲线（五次 S 型）</div>
               <div className="timeline-meta">
                 <span>均值 {activeEval.avgSlopeDbPerMin.toFixed(2)} dB/min</span>
-                <span>LPF {Math.round(activeEval.newLpfHz)} Hz</span>
+                {config.autoMorphShieldScene && (
+                  <span>LPF {Math.round(activeEval.newLpfHz)} Hz</span>
+                )}
                 {pinnedAuditionActive && (
                   <button
                     type="button"
@@ -1509,48 +1623,55 @@ export default function App() {
             </div>
 
             <div>
-              <div className="mini-action-row" style={{ marginBottom: 6 }}>
-                <button
-                  type="button"
-                  className={`mini-btn ${sceneEditSlot === 'sleep' ? 'active' : ''}`}
-                  style={{ minHeight: 30 }}
-                  onClick={() => {
-                    const sleepPod = normalizeSceneId(config.sleepScene);
-                    setSceneEditSlot('sleep');
-                    setPreviewScene(sleepPod);
-                    audioRef.current?.setAuditionScene(null);
-                  }}
-                >
-                  入睡舱：{SCENE_CATALOG[config.sleepScene].name}
-                </button>
-                <button
-                  type="button"
-                  className={`mini-btn ${sceneEditSlot === 'shield' ? 'active' : ''}`}
-                  style={{ minHeight: 30 }}
-                  onClick={() => {
-                    const shieldPod = normalizeSceneId(config.shieldScene);
-                    setSceneEditSlot('shield');
-                    setPreviewScene(shieldPod);
-                    if (audioState.isPlaying) {
-                      audioRef.current?.setAuditionScene(shieldPod);
-                    }
-                  }}
-                >
-                  抗震舱：{SCENE_CATALOG[config.shieldScene].name}
-                </button>
-              </div>
+              {config.autoMorphShieldScene ? (
+                <div className="mini-action-row" style={{ marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className={`mini-btn ${sceneEditSlot === 'sleep' ? 'active' : ''}`}
+                    style={{ minHeight: 30 }}
+                    onClick={() => {
+                      const sleepPod = normalizeSceneId(config.sleepScene);
+                      setSceneEditSlot('sleep');
+                      setPreviewScene(sleepPod);
+                      audioRef.current?.setAuditionScene(null);
+                    }}
+                  >
+                    入睡舱：{SCENE_CATALOG[config.sleepScene].name}
+                  </button>
+                  <button
+                    type="button"
+                    className={`mini-btn ${sceneEditSlot === 'shield' ? 'active' : ''}`}
+                    style={{ minHeight: 30 }}
+                    onClick={() => {
+                      const shieldPod = normalizeSceneId(config.shieldScene);
+                      setSceneEditSlot('shield');
+                      setPreviewScene(shieldPod);
+                      if (audioState.isPlaying) {
+                        audioRef.current?.setAuditionScene(shieldPod);
+                      }
+                    }}
+                  >
+                    抗震舱：{SCENE_CATALOG[config.shieldScene].name}
+                  </button>
+                </div>
+              ) : (
+                <div className="slider-label" style={{ marginBottom: 6 }}>
+                  <span>当前睡眠舱：{SCENE_CATALOG[config.sleepScene].name}</span>
+                  <code style={{ color: '#7cc7d3' }}>整夜锁定不自动切换</code>
+                </div>
+              )}
               <div className="scene-switcher">
                 {POD_SCENE_IDS.map((id) => {
                   const meta = SCENE_CATALOG[id];
                   const isActive =
-                    sceneEditSlot === 'sleep'
+                    !config.autoMorphShieldScene || sceneEditSlot === 'sleep'
                       ? normalizeSceneId(config.sleepScene) === id
                       : normalizeSceneId(config.shieldScene) === id;
                   return (
                     <button
                       key={id}
                       type="button"
-                      className={`scene-chip ${isActive ? (sceneEditSlot === 'shield' ? 'shield-active' : 'active') : ''}`}
+                      className={`scene-chip ${isActive ? (config.autoMorphShieldScene && sceneEditSlot === 'shield' ? 'shield-active' : 'active') : ''}`}
                       onClick={() => handleSceneChip(id)}
                     >
                       <span>{meta.name}</span>
@@ -1608,7 +1729,11 @@ export default function App() {
         clockText={clockDisplay}
         stageLabel={audioState.isPlaying ? activeEval.stageLabel : '纯黑待命'}
         alarmLabel={config.alarmEnabled ? `闹钟 ${config.alarmTime}` : '闹钟已关'}
-        onExit={() => setDisplayMode('vivid')}
+        onExit={() => {
+          armWakeGuard(700);
+          setDisplayMode('vivid');
+          resetHudIdleTimer();
+        }}
       />
 
       <WakeAlarmOverlay

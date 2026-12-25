@@ -18,9 +18,10 @@ import {
 
 /**
  * Mountain Stream (`mountain-stream`):
- * - High-density power-law Minnaert bubble chorus cavity (a in [1.15, 4.8] mm => 680-2835 Hz,
- *   upward chirp glide) + shallow rock-cavity allpass waveguide diffusion + laminar water underbed.
- * - Automatically softens high-frequency bubble rate during deep-sleep.
+ * - Warm rocky eddy turbulence bed (`pink * 0.46 + brown * 0.48`, rolled off <= 1150 Hz / 860 Hz deep)
+ *   with two slowly drifting eddy bands (260-390 Hz & 480-720 Hz) through rock-cavity allpass diffusers.
+ * - Sparse physically damped deep-water micro-cavity droplets (310-920 Hz, `tau = clamp(8.5/(pi*f0), 3.2..8.5 ms)`,
+ *   saturated <= +5% chirp, `toneMix = 0.24`) — zero piercing xylophone/aquarium bubbles.
  */
 export class MountainStreamModule {
   private readonly sr: number;
@@ -28,18 +29,24 @@ export class MountainStreamModule {
   private readonly waterL: PinkBrownCore;
   private readonly waterR: PinkBrownCore;
   private readonly flowOu: OuDrift;
+  private readonly eddyOuA: OuDrift;
+  private readonly eddyOuB: OuDrift;
 
   private readonly bedHpL = new CytomicSvf();
   private readonly bedHpR = new CytomicSvf();
   private readonly bedBpL = new CytomicSvf();
   private readonly bedBpR = new CytomicSvf();
-  private readonly bedLpL = new CytomicSvf();
-  private readonly bedLpR = new CytomicSvf();
+  private readonly eddyBpL = new CytomicSvf();
+  private readonly eddyBpR = new CytomicSvf();
+  private readonly bedLp1L = new CytomicSvf();
+  private readonly bedLp1R = new CytomicSvf();
+  private readonly bedLp2L = new CytomicSvf();
+  private readonly bedLp2R = new CytomicSvf();
 
   private readonly rockApL: AllpassStage;
   private readonly rockApR: AllpassStage;
 
-  private bubbleCountdownSamples = 200;
+  private bubbleCountdownSamples = 1800;
   private flowMod = 1.0;
   private deepSoftFactor = 0;
 
@@ -49,18 +56,24 @@ export class MountainStreamModule {
     this.waterL = new PinkBrownCore(seed ^ 0x22446688);
     this.waterR = new PinkBrownCore(seed ^ 0x88664422);
     this.flowOu = new OuDrift(seed ^ 0x1357, 0, 9.2, 0.30, -1, 1);
+    this.eddyOuA = new OuDrift(seed ^ 0x2468, 325, 11.4, 34, 260, 390);
+    this.eddyOuB = new OuDrift(seed ^ 0x3579, 595, 14.8, 56, 480, 720);
 
-    this.bedHpL.setHighpass(175, 0.66, this.sr);
-    this.bedHpR.setHighpass(180, 0.66, this.sr);
-    this.bedBpL.setBandpassNorm(460, 0.9, this.sr);
-    this.bedBpR.setBandpassNorm(495, 0.9, this.sr);
-    this.bedLpL.setLowpass(2650, INV_SQRT2, this.sr);
-    this.bedLpR.setLowpass(2650, INV_SQRT2, this.sr);
+    this.bedHpL.setHighpass(140, 0.66, this.sr);
+    this.bedHpR.setHighpass(145, 0.66, this.sr);
+    this.bedBpL.setBandpassNorm(325, 0.95, this.sr);
+    this.bedBpR.setBandpassNorm(340, 0.95, this.sr);
+    this.eddyBpL.setBandpassNorm(590, 0.92, this.sr);
+    this.eddyBpR.setBandpassNorm(618, 0.92, this.sr);
+    this.bedLp1L.setLowpass(1560, INV_SQRT2, this.sr);
+    this.bedLp1R.setLowpass(1580, INV_SQRT2, this.sr);
+    this.bedLp2L.setLowpass(1640, 0.64, this.sr);
+    this.bedLp2R.setLowpass(1660, 0.64, this.sr);
 
     const apL = Math.round(0.0029 * this.sr);
     const apR = Math.round(0.0047 * this.sr);
-    this.rockApL = new AllpassStage(apL + 8, apL, 0.46);
-    this.rockApR = new AllpassStage(apR + 8, apR, 0.46);
+    this.rockApL = new AllpassStage(apL + 8, apL, 0.44);
+    this.rockApR = new AllpassStage(apR + 8, apR, 0.44);
   }
 
   public reset(): void {
@@ -68,19 +81,33 @@ export class MountainStreamModule {
     this.bedHpR.reset();
     this.bedBpL.reset();
     this.bedBpR.reset();
-    this.bedLpL.reset();
-    this.bedLpR.reset();
+    this.eddyBpL.reset();
+    this.eddyBpR.reset();
+    this.bedLp1L.reset();
+    this.bedLp1R.reset();
+    this.bedLp2L.reset();
+    this.bedLp2R.reset();
     this.rockApL.reset();
     this.rockApR.reset();
   }
 
   public updateControl(dtSec: number, deepSleepFactor01: number): void {
     const fl = this.flowOu.step(dtSec);
+    const fA = this.eddyOuA.step(dtSec);
+    const fB = this.eddyOuB.step(dtSec);
     this.deepSoftFactor = clamp(deepSleepFactor01, 0, 1);
-    this.flowMod = clamp(1.0 + 0.22 * fl, 0.68, 1.32);
-    const lpHz = 2750 - 750 * this.deepSoftFactor;
-    this.bedLpL.setLowpass(lpHz, INV_SQRT2, this.sr);
-    this.bedLpR.setLowpass(lpHz, INV_SQRT2, this.sr);
+    this.flowMod = clamp(1.0 + 0.20 * fl, 0.72, 1.28);
+
+    this.bedBpL.setBandpassNorm(fA * 0.98, 0.95, this.sr);
+    this.bedBpR.setBandpassNorm(fA * 1.02, 0.95, this.sr);
+    this.eddyBpL.setBandpassNorm(fB * 0.97, 0.92, this.sr);
+    this.eddyBpR.setBandpassNorm(fB * 1.03, 0.92, this.sr);
+
+    const lpHz = 1560 - 360 * this.deepSoftFactor;
+    this.bedLp1L.setLowpass(lpHz, INV_SQRT2, this.sr);
+    this.bedLp1R.setLowpass(lpHz, INV_SQRT2, this.sr);
+    this.bedLp2L.setLowpass(lpHz * 1.06, 0.64, this.sr);
+    this.bedLp2R.setLowpass(lpHz * 1.06, 0.64, this.sr);
   }
 
   public step(
@@ -95,50 +122,61 @@ export class MountainStreamModule {
       return;
     }
 
-    // Power-law Minnaert bubble chorus (~28 bubbles/s, skewed toward warm larger radii)
+    // Sparse physically damped deep-water micro-cavity droplets (320-960 Hz, <= +5% chirp)
     if (--this.bubbleCountdownSamples <= 0) {
       const u = this.rng.next01();
-      // Skew toward larger 2.2 - 4.8 mm bubbles (680 - 1500 Hz) for warm non-splashy brook tone
-      const minMm = 1.18 + 0.55 * this.deepSoftFactor;
-      const radiusMm = minMm + (4.8 - minMm) * Math.pow(u, 0.62);
-      const f0 = clamp(3260 / radiusMm, 680, 2750);
-      const durTau = 0.012 + 0.010 * (radiusMm / 4.8);
-      const chirpHzPerSec = (f0 * 0.075) / durTau;
+      const maxHz = 960 - 160 * this.deepSoftFactor;
+      const f0 = clamp(320 + (maxHz - 320) * Math.pow(u, 1.35), 320, 960);
+      const durTau = clamp(8.5 / (Math.PI * f0), 0.0035, 0.0088);
+      const chirpTauSec = 0.0045;
+      const chirpHzPerSec = (f0 * 0.05) / chirpTauSec;
 
       pool.spawn({
         kind: PARTICLE_KIND.MINNAERT_BUBBLE,
         freqHz: f0,
-        q: 5.8,
+        q: 2.8,
         chirpHzPerSec,
-        amp: (0.016 + 0.018 * (radiusMm / 4.8)) * weight * (1 - 0.25 * this.deepSoftFactor),
-        attackSec: 0.0018,
+        chirpTauSec,
+        amp: (0.022 + 0.016 * (1 - u)) * weight * (1 - 0.25 * this.deepSoftFactor),
+        attackSec: 0.0008,
         decayTauSec: durTau,
-        toneMix: 0.78,
-        pan: this.rng.nextRange(-0.68, 0.68),
+        toneMix: 0.32,
+        excDecaySec: 0.0024,
+        noiseLpAlpha: 0.26,
+        impulseKick: 0.18,
+        pan: this.rng.nextRange(-0.62, 0.62),
         busId: PARTICLE_BUS.MAIN,
         sr: this.sr
       });
 
-      const rateHz = 26 * this.flowMod * (1 - 0.35 * this.deepSoftFactor);
-      const dt = this.rng.nextShiftedPoisson(0.2 / rateHz, 0.8 / rateHz);
-      this.bubbleCountdownSamples = Math.max(12, Math.floor(dt * this.sr));
+      const rateHz = 6.0 * this.flowMod * (1 - 0.42 * this.deepSoftFactor);
+      const dt = this.rng.nextShiftedPoisson(0.28 / rateHz, 0.72 / rateHz);
+      this.bubbleCountdownSamples = Math.max(48, Math.floor(dt * this.sr));
     }
 
-    // Laminar water underbed + shallow rock-cavity allpass diffusion
+    // Layered warm turbulent brook underbed + dual drifting eddy bands + rock cavity diffusion
     const pL = this.waterL.step();
     const pR = this.waterR.step();
+    const srcL = pL * 0.58 + this.waterL.brown * 0.36;
+    const srcR = pR * 0.58 + this.waterR.brown * 0.36;
 
-    const lamL = this.bedLpL.process(
-      this.bedHpL.process(pL * 0.76 + this.waterL.brown * 0.20) * 0.62 +
-        this.bedBpL.process(pL) * 0.38
+    const lamL = this.bedLp2L.process(
+      this.bedLp1L.process(
+        this.bedHpL.process(srcL) * 0.56 +
+          this.bedBpL.process(srcL) * 0.30 +
+          this.eddyBpL.process(srcL) * 0.18
+      )
     );
-    const lamR = this.bedLpR.process(
-      this.bedHpR.process(pR * 0.76 + this.waterR.brown * 0.20) * 0.62 +
-        this.bedBpR.process(pR) * 0.38
+    const lamR = this.bedLp2R.process(
+      this.bedLp1R.process(
+        this.bedHpR.process(srcR) * 0.56 +
+          this.bedBpR.process(srcR) * 0.30 +
+          this.eddyBpR.process(srcR) * 0.18
+      )
     );
 
-    const cavL = (0.64 * lamL + 0.36 * this.rockApL.process(lamL)) * 0.27 * this.flowMod * weight;
-    const cavR = (0.64 * lamR + 0.36 * this.rockApR.process(lamR)) * 0.27 * this.flowMod * weight;
+    const cavL = (0.64 * lamL + 0.36 * this.rockApL.process(lamL)) * 0.33 * this.flowMod * weight;
+    const cavR = (0.64 * lamR + 0.36 * this.rockApR.process(lamR)) * 0.33 * this.flowMod * weight;
 
     const mid = 0.5 * (cavL + cavR);
     const side = 0.5 * (cavL - cavR) * stereoWidth;

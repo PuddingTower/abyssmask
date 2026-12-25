@@ -110,9 +110,20 @@ body,
   transition: opacity 0.8s ease;
 }
 
-.hud-root.immersive {
+.hud-root.immersive,
+.hud-root.immersive *,
+.hud-root.immersive .hud-interactive {
   opacity: 0 !important;
   pointer-events: none !important;
+}
+
+.immersive-wake-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 .room-toast {

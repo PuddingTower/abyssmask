@@ -172,6 +172,8 @@ export interface SleepScheduleConfig {
   sleepScene: SceneId;
   /** Scene morphed into during morning anti-footstep shield */
   shieldScene: SceneId;
+  /** Allow morning shield to crossfade to a different secondary pod scene (default false: lock preset all night) */
+  autoMorphShieldScene?: boolean;
   /** Periodic subtle 38-48 Hz pulse (post-curve -38 dBFS) to prevent ErP auto-standby */
   antiErpPulse: boolean;
   /** ISO 226 dynamic high-shelf attenuation during morning ramp */
@@ -355,7 +357,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
     subtitle: '双坡帆布庇护营 · 鼓膜雨滴、银杉林雨与岩檐篝火',
     tag: '包裹庇护',
     accentHex: '#6A8F6B',
-    targetHz: '95–1650 Hz'
+    targetHz: '94–1820 Hz'
   },
   rain: {
     id: 'rain',
@@ -363,7 +365,7 @@ export const SCENE_CATALOG: Record<SceneId, SceneMeta> = {
     subtitle: '旧版别名 → 映射至深林雨夜帐篷',
     tag: '兼容别名',
     accentHex: '#5D8AA8',
-    targetHz: '95–1650 Hz'
+    targetHz: '94–1820 Hz'
   },
   cabin: {
     id: 'cabin',
@@ -387,7 +389,8 @@ export const DEFAULT_CONFIG: SleepScheduleConfig = {
   alarmTime: '07:10',
   alarmEnabled: true,
   sleepScene: 'train',
-  shieldScene: 'abyss',
+  shieldScene: 'train',
+  autoMorphShieldScene: false,
   antiErpPulse: true,
   isoCompensation: true,
   masterVolume: 1.0

@@ -27,6 +27,8 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
   const [slot, setSlot] = useState(2);
   const [deepBlack, setDeepBlack] = useState(false);
   const sleepTimerRef = useRef<number | null>(null);
+  const lastTapMsRef = useRef<number>(-1e9);
+  const lastTapPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const scheduleZeroNit = () => {
     if (sleepTimerRef.current !== null) {
@@ -64,7 +66,7 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
     };
   }, [visible]);
 
-  const handleSingleClick = () => {
+  const triggerPeek = () => {
     // Single tap peeks 1800K clock for 3s, then drops back to strict 0.000 nit (zero CSS animations)
     setDeepBlack(false);
     if (sleepTimerRef.current !== null) {
@@ -75,14 +77,36 @@ export const OledBlackoutOverlay: React.FC<OledBlackoutOverlayProps> = ({
     }, 3000);
   };
 
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const now = performance.now();
+    const dt = now - lastTapMsRef.current;
+    const dx = e.clientX - lastTapPosRef.current.x;
+    const dy = e.clientY - lastTapPosRef.current.y;
+    if (dt > 0 && dt < 420 && dx * dx + dy * dy < 64 * 64) {
+      e.preventDefault();
+      e.stopPropagation();
+      lastTapMsRef.current = -1e9;
+      onExit();
+      return;
+    }
+    lastTapMsRef.current = now;
+    lastTapPosRef.current = { x: e.clientX, y: e.clientY };
+    triggerPeek();
+  };
+
   if (!visible) return null;
   const pos = SAFE_OFFSETS[slot];
 
   return (
     <div
       className="oled-blackout"
-      onClick={handleSingleClick}
-      onDoubleClick={onExit}
+      onPointerUp={handlePointerUp}
+      onDoubleClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastTapMsRef.current = -1e9;
+        onExit();
+      }}
       role="button"
       aria-label="纯黑熄屏模式，轻点微亮时钟，双击退出"
     >

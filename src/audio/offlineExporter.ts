@@ -1,12 +1,13 @@
 /// <reference types="vite/client" />
 import { Muxer, StreamTarget } from 'mp4-muxer';
-import type {
-  ExportProgress,
-  HardwareProfile,
-  LayerMix,
-  NatureMix,
-  PeqBand,
-  SleepScheduleConfig
+import {
+  normalizeSceneId,
+  type ExportProgress,
+  type HardwareProfile,
+  type LayerMix,
+  type NatureMix,
+  type PeqBand,
+  type SleepScheduleConfig
 } from '../types';
 import { resolveNightTimeline } from './curveMath';
 import type { DspControlSnapshot } from './dsp/abyssDspCore';
@@ -185,7 +186,12 @@ export async function exportNightAudio(options: ExportNightAudioOptions): Promis
     effectiveSec >= 3600
       ? `${Math.round(effectiveSec / 3600)}h`
       : `${Math.round(effectiveSec / 60)}min`;
-  const fileName = `AbyssMask-${config.sleepScene}-to-${config.shieldScene}-${durationTag}.${ext}`;
+  const sleepPod = normalizeSceneId(config.sleepScene);
+  const shieldPod = normalizeSceneId(config.shieldScene);
+  const fileName =
+    !config.autoMorphShieldScene || sleepPod === shieldPod
+      ? `AbyssMask-${sleepPod}-${durationTag}.${ext}`
+      : `AbyssMask-${sleepPod}-to-${shieldPod}-${durationTag}.${ext}`;
   const tempFileName = `abyssmask-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
 
   onProgress({

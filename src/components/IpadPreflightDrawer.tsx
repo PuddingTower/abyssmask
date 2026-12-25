@@ -362,6 +362,24 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
           )}
           <div className="toggle-row">
             <div>
+              允许清晨自动切换至另一抗震舱
+              <small>默认关闭：整夜严格保持您所选的预设声景不自动跳变，仅无感提升低频抗震音量；开启后才允许清晨渐变至另一睡眠舱</small>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(config.autoMorphShieldScene)}
+              onChange={(e) => {
+                const allow = e.target.checked;
+                onConfigChange(
+                  allow
+                    ? { autoMorphShieldScene: true }
+                    : { autoMorphShieldScene: false, shieldScene: config.sleepScene }
+                );
+              }}
+            />
+          </div>
+          <div className="toggle-row">
+            <div>
               ISO 226 动态等响补偿
               <small>晨间拉升时自动压暗 2.5 kHz 敏感区防听觉惊醒</small>
             </div>
@@ -374,7 +392,7 @@ export const IpadPreflightDrawer: React.FC<IpadPreflightDrawerProps> = ({
           <div className="toggle-row">
             <div>
               防 ErP 自动待机微脉搏
-              <small>每 180s 发送一次无感 38–48 Hz 微涌动保活音箱</small>
+              <small>每 60s 发送一次无感 38–48 Hz 微涌动保活音箱</small>
             </div>
             <input
               type="checkbox"

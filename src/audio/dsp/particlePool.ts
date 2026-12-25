@@ -26,8 +26,10 @@ export interface SpawnParticleParams {
   kind: ParticleKind;
   freqHz: number;
   q: number;
-  /** Upward/downward linear chirp rate in Hz/sec (e.g. +8% over 18ms for Minnaert bubbles). */
+  /** Upward/downward initial chirp rate in Hz/sec (decays exponentially with `chirpTauSec`). */
   chirpHzPerSec: number;
+  /** Exponential chirp saturation time constant (seconds; default 0.0055s prevents cartoon runaway). */
+  chirpTauSec?: number;
   /** Peak linear amplitude (> 0). */
   amp: number;
   /** Exponential smooth attack time constant (seconds). */
@@ -38,13 +40,17 @@ export interface SpawnParticleParams {
   toneMix: number;
   /** Initial SVF velocity impulse kick (0..1) for crisp thin-plate / beam modal strikes. */
   impulseKick?: number;
+  /** Contact excitation decay time constant (seconds; short for impacts so tail decays noise-free). */
+  excDecaySec?: number;
+  /** One-pole lowpass smoothing alpha for contact excitation noise (0.04..1.0; default 0.30). */
+  noiseLpAlpha?: number;
   /** Stereo pan in [-1, 1] (equal-power mapped). */
   pan: number;
   /** Target mix sub-bus (MAIN = 0, FIRE = 1 for independent fastTanh crest protection). */
   busId: ParticleBusId;
   /** Sample rate in Hz. */
   sr: number;
-  /** Sleep-sensitive flag: non-sensitive quietest voice is stolen first when pool is full. */
+  /** Sleep-sensitive flag: recycled first when the particle pool is full to protect calm sleep. */
   sleepSensitive?: boolean;
 }
 
@@ -73,6 +79,7 @@ export class SoaParticlePool {
   private readonly mcCos: Float32Array;
   private readonly mcEps: Float32Array;
   private readonly mcChirpStep: Float32Array;
+  private readonly mcChirpDecay: Float32Array;
 
   // Normalized envelope (targetEnv starts at 1.0) + peak gain `amp`
   private readonly amp: Float32Array;
@@ -81,6 +88,12 @@ export class SoaParticlePool {
   private readonly attackAlpha: Float32Array;
   private readonly decayMult: Float32Array;
   private readonly toneMix: Float32Array;
+
+  // Short contact-force impulse envelope + one-pole lowpass noise softener
+  private readonly excEnv: Float32Array;
+  private readonly excDecayMult: Float32Array;
+  private readonly excLpState: Float32Array;
+  private readonly excLpAlpha: Float32Array;
 
   // Precomputed Cytomic SVF bandpass coefficients & states
   private readonly svfG: Float32Array;
@@ -111,6 +124,7 @@ export class SoaParticlePool {
     this.mcCos = new Float32Array(cap);
     this.mcEps = new Float32Array(cap);
     this.mcChirpStep = new Float32Array(cap);
+    this.mcChirpDecay = new Float32Array(cap);
 
     this.amp = new Float32Array(cap);
     this.env = new Float32Array(cap);
@@ -118,6 +132,11 @@ export class SoaParticlePool {
     this.attackAlpha = new Float32Array(cap);
     this.decayMult = new Float32Array(cap);
     this.toneMix = new Float32Array(cap);
+
+    this.excEnv = new Float32Array(cap);
+    this.excDecayMult = new Float32Array(cap);
+    this.excLpState = new Float32Array(cap);
+    this.excLpAlpha = new Float32Array(cap);
 
     this.svfG = new Float32Array(cap);
     this.svfA1 = new Float32Array(cap);
@@ -137,6 +156,8 @@ export class SoaParticlePool {
     }
     this.env.fill(0);
     this.targetEnv.fill(0);
+    this.excEnv.fill(0);
+    this.excLpState.fill(0);
     this.svfIc1.fill(0);
     this.svfIc2.fill(0);
   }
@@ -175,15 +196,21 @@ export class SoaParticlePool {
     this.busId[id] = p.busId;
     this.sensitive[id] = p.sleepSensitive ? 1 : 0;
 
-    // Magic-Circle initialization (2*sin(pi*f/sr))
+    // Magic-Circle initialization (2*sin(pi*f/sr)) with exponentially saturating chirp
     const eps0 = 2 * Math.sin((Math.PI * f0) / sr);
+    const chirpTauSec = Math.max(0.0005, p.chirpTauSec ?? 0.0055);
     this.mcSin[id] = 0;
     this.mcCos[id] = 1;
     this.mcEps[id] = eps0;
     this.mcChirpStep[id] = (2 * Math.PI * clamp(p.chirpHzPerSec, -4000, 14000)) / (sr * sr);
+    this.mcChirpDecay[id] = Math.exp(-1 / Math.max(4.0, chirpTauSec * sr));
 
     // Envelope coefficients (computed once at spawn; zero Math.exp in stepSample)
-    const atkSamples = Math.max(1.5, p.attackSec * sr);
+    // For short impact modal strikes (toneMix < 0.05), keep attack <= 0.55 ms so slow attack
+    // never swallows the 1-3 ms fluid/solid contact transient peak while staying click-free.
+    const isImpact = p.kind !== PARTICLE_KIND.HULL_MICRO_CREAK && p.toneMix < 0.05;
+    const effAttackSec = isImpact ? Math.min(p.attackSec, 0.00055) : p.attackSec;
+    const atkSamples = Math.max(1.5, effAttackSec * sr);
     const decSamples = Math.max(4.0, p.decayTauSec * sr);
     this.amp[id] = Math.min(1.5, p.amp);
     this.env[id] = 0;
@@ -192,14 +219,29 @@ export class SoaParticlePool {
     this.decayMult[id] = Math.exp(-1 / decSamples);
     this.toneMix[id] = clamp(p.toneMix, 0, 1);
 
-    // Cytomic ZDF-SVF bandpass precomputation
+    // Contact-force excitation envelope: short impulse for impacts (free noise-free modal decay),
+    // long smooth envelope for slow continuous hull/pressure swells.
+    const defaultExcDecay =
+      p.kind === PARTICLE_KIND.HULL_MICRO_CREAK
+        ? Math.max(0.25, p.decayTauSec * 1.6)
+        : 0.0024;
+    const excSamples = Math.max(4.0, (p.excDecaySec ?? defaultExcDecay) * sr);
+    const kick = p.impulseKick ? clamp(p.impulseKick, -1, 1) : 0;
+    const lpA = clamp(p.noiseLpAlpha ?? 0.30, 0.04, 1.0);
+    this.excEnv[id] = 1.0;
+    this.excDecayMult[id] = Math.exp(-1 / excSamples);
+    this.excLpAlpha[id] = lpA;
+    this.excLpState[id] = kick * 0.28;
+
+    // Cytomic ZDF-SVF bandpass precomputation with RMS compensation for 1-pole LP variance loss
     const g = Math.tan((Math.PI * f0) / sr);
     const k = 1 / q;
     this.svfG[id] = g;
     this.svfA1[id] = 1 / (1 + g * (g + k));
-    // Energy-normalized bandpass gain (~ sqrt(k)) so high-Q droplets don't clip
-    this.svfNorm[id] = Math.sqrt(k) * 1.35;
-    this.svfIc1[id] = p.impulseKick ? clamp(p.impulseKick, -1, 1) * 0.45 : 0;
+    const lpRmsComp = 1 / Math.sqrt(lpA / (2 - lpA));
+    const pulseGain = isImpact ? 1.55 * Math.min(2.6, lpRmsComp * 0.78) : 1.35;
+    this.svfNorm[id] = Math.sqrt(k) * pulseGain;
+    this.svfIc1[id] = kick * (isImpact ? 0.38 : 0.24);
     this.svfIc2[id] = 0;
 
     // Equal-power stereo panning
@@ -237,6 +279,8 @@ export class SoaParticlePool {
       if (energy < 1e-9) {
         this.env[id] = 0;
         this.targetEnv[id] = 0;
+        this.excEnv[id] = 0;
+        this.excLpState[id] = 0;
         this.svfIc1[id] = 0;
         this.svfIc2[id] = 0;
         this.freeStack[this.freeTop++] = id;
@@ -249,8 +293,15 @@ export class SoaParticlePool {
       const tm = this.toneMix[id];
 
       if (tm > 0.005) {
-        // Magic-Circle quadrature phasor rotation + chirp
-        let eps = this.mcEps[id] + this.mcChirpStep[id];
+        // Magic-Circle quadrature phasor rotation + exponentially saturating chirp
+        let eps = this.mcEps[id];
+        const step = this.mcChirpStep[id];
+        if (step !== 0) {
+          eps += step;
+          const nextStep = step * this.mcChirpDecay[id];
+          this.mcChirpStep[id] =
+            nextStep > -DENORMAL_EPS && nextStep < DENORMAL_EPS ? 0 : nextStep;
+        }
         if (eps > 1.28) eps = 1.28;
         else if (eps < 0.001) eps = 0.001;
         this.mcEps[id] = eps;
@@ -263,8 +314,18 @@ export class SoaParticlePool {
       }
 
       if (tm < 0.995) {
-        // Decorrelated noise + optional initial impulse modal excitation through Cytomic SVF
-        const exc = ((id & 1) === 0 ? whiteNoiseA : whiteNoiseB) * (1 - tm);
+        // Lowpass-softened short contact-force pulse exciting Cytomic SVF (noise-free modal tail)
+        let eExc = this.excEnv[id] * this.excDecayMult[id];
+        if (eExc < DENORMAL_EPS) eExc = 0;
+        this.excEnv[id] = eExc;
+
+        const rawWhite = (id & 1) === 0 ? whiteNoiseA : whiteNoiseB;
+        const lpA = this.excLpAlpha[id];
+        let lp = this.excLpState[id] + lpA * (rawWhite - this.excLpState[id]);
+        if (lp > -DENORMAL_EPS && lp < DENORMAL_EPS) lp = 0;
+        this.excLpState[id] = lp;
+
+        const exc = lp * eExc * (1 - tm);
         const g = this.svfG[id];
         const a1 = this.svfA1[id];
         const ic1 = this.svfIc1[id];
@@ -279,7 +340,17 @@ export class SoaParticlePool {
         this.svfIc1[id] = n1 > -DENORMAL_EPS && n1 < DENORMAL_EPS ? 0 : n1;
         this.svfIc2[id] = n2 > -DENORMAL_EPS && n2 < DENORMAL_EPS ? 0 : n2;
 
-        sig += v1 * this.svfNorm[id];
+        const norm = this.svfNorm[id];
+        const sigSvf = v1 * norm;
+        if (
+          tm <= 0.005 &&
+          eExc < 1e-4 &&
+          (n1 * n1 + n2 * n2) * norm * norm * eAmp * eAmp < 1e-9
+        ) {
+          this.env[id] = 0;
+          this.targetEnv[id] = 0;
+        }
+        sig += sigSvf;
       }
 
       const outSample = sig * eAmp;
