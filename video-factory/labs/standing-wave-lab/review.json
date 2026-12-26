@@ -1,0 +1,133 @@
+{
+  "reviewer": "independent",
+  "round": 3,
+  "htmlSha256": "531181fd35c0f28cae6e1500755d806d4cebdecf0bc418f51a28fb10dffa20fa",
+  "modelSha256": "b91267fbd68b788827869594a60c7ca1d7cac746b3f9cd756a79c8068a4196f0",
+  "shotSha256s": {
+    "step0-light.png": "7c8c7d42a73a9f5a0dffdf6652d0a805434c8afd6e9a3c2cef4d3e806b75232e",
+    "step0-dark.png": "f29564735693d8a2857ebd838133edf5a71d7c66410331c1f20c0b2cb3980714",
+    "mid-focus.png": "736fb55162f3845f2fd9bc876a137ad0041edf669edda9a8472d45e186913e42",
+    "final-step.png": "23503fea80096bd08219fd4757d614f25d40475562e52517a51ae9ba07918d76"
+  },
+  "sceneId": "standing-wave-lab",
+  "conceptual": {
+    "meaning": {
+      "axial-modes/rayleigh-modes": {
+        "relation": "supports",
+        "scope": "Idealized rigid-walled rectangular enclosure with air at 20 deg C (c = 343 m/s) and integer mode indices (nx, ny, nz) not all zero.",
+        "context": "rayleigh-modes.txt states the exact eigenvalue formula and illustrates f(1,0,0) = 40.83 Hz for Lx = 4.2 m versus 34.30 Hz for Lx = 5.0 m, matching the claim that longer rooms yield lower axial pitch.",
+        "challenge": "Assumes infinitely rigid walls, no furniture/openings, and constant 20 deg C sound speed; real bedrooms exhibit slight modal frequency shifts and finite damping (disclosed in evidence.json limits[0])."
+      },
+      "corner-antinode/rayleigh-modes": {
+        "relation": "limited",
+        "scope": "Spatial cosine eigenfunction |cos(nx*pi*x/Lx)*cos(ny*pi*y/Ly)*cos(nz*pi*z/Lz)| at rigid boundaries x -> 0 or x -> Lx.",
+        "context": "Directly backs the |cos(0)| = 1 rigid-boundary pressure maximum (antinode) mechanism, but does not mention 40-160 Hz building equipment hum coupling or the +10 dB peak figure (supplied by gb55038-peq).",
+        "challenge": "At the opposite wall x = Lx, |cos(nx*pi)| = 1 gives a pressure maximum for each individual mode, but odd and even nx modes carry opposite signs so only the origin corner (0,0,0) sums all modes strictly in phase; at listener x/Lx = 0.05, cos(pi*0.05) = 0.9877 rather than 1.0."
+      },
+      "corner-antinode/gb55038-peq": {
+        "relation": "limited",
+        "scope": "Residential 40-160 Hz building-equipment mechanical hum exciting small-bedroom standing-wave resonances under GB 55038-2025 context.",
+        "context": "Directly backs the 40-160 Hz equipment-hum source and narrowband +10 dB or more pressure peaks near corners and bedheads, while relying on rayleigh-modes for the |cos(0)| = 1 derivation.",
+        "challenge": "GB 55038-2025 governs building equipment noise and partition/impact limits rather than prescribing Rayleigh modal equations; in model.mjs, corner rawGainDb at 41 Hz is +1.17 dB relative normalized transfer gain (14.05 dB above the -12.88 dB center null) rather than +10 dB absolute SPL."
+      },
+      "cut-only-peq-rule/gb55038-peq": {
+        "relation": "limited",
+        "scope": "Room-acoustics practice and AbyssMask StandingWaveCalibrator.tsx cut-only high-Q parametric EQ range (-12 dB to 0 dB).",
+        "context": "Verbatim source support confirms negative-gain-only PEQ (-12 to 0 dB) to shave modal peaks and explains why positive boost at a destructive-interference null wastes headroom without fixing phase cancellation.",
+        "challenge": "This rule originates from room-acoustics practice and AbyssMask StandingWaveCalibrator.tsx rather than GB 55038-2025 itself, and model.mjs implements a broadband dB offset modeling an active playback/masking/ANC path rather than a frequency-selective high-Q biquad notch or attenuation of passive exterior pipe hum (explicitly disclosed in evidence.json limits[2])."
+      }
+    },
+    "claimChecks": {
+      "axial-modes": {
+        "verdict": "supported",
+        "reason": "Formula, discrete eigenvalue interpretation, and inverse Lx pitch relationship match rayleigh-modes.txt and model.mjs computeRoomModes() identically; rigid-wall scope is disclosed.",
+        "citations": {
+          "rayleigh-modes": "f(nx, ny, nz) = (c / 2) * sqrt((nx / Lx)^2 + (ny / Ly)^2 + (nz / Lz)^2)"
+        }
+      },
+      "long-mode-shift": {
+        "verdict": "supported",
+        "reason": "Verified via simModel({}, 'long', 0): Lx = 5.0 m yields f(1,0,0) = 343 / (2 * 5.0) = 34.30 Hz (within [34.25, 34.35]), down from 40.83 Hz at 4.2 m.",
+        "citations": {}
+      },
+      "compact-mode-baseline": {
+        "verdict": "supported",
+        "reason": "Verified via simModel({}, 'compact', 0): Lx = 4.2 m yields f(1,0,0) = 343 / (2 * 4.2) = 40.83 Hz (within [40.78, 40.88]); step 0 excites at 41.0 Hz.",
+        "citations": {}
+      },
+      "corner-antinode": {
+        "verdict": "qualified",
+        "reason": "Both exact source passages support the claim jointly, but +10 dB or more appears in model.mjs as a 14.05 dB corner-to-center contrast (+1.17 dB normalized corner gain vs -12.88 dB center null) rather than absolute SPL, and opposite-wall odd/even mode signs differ slightly from the x=0 corner (slice[0]=1.164 vs slice[16]=1.020).",
+        "citations": {
+          "rayleigh-modes": "At rigid room boundaries and corners (x -> 0 or x -> Lx), |cos(0)| = 1 so every mode reaches a pressure maximum (antinode).",
+          "gb55038-peq": "In small residential bedrooms, 40-160 Hz mechanical hum excites isolated room standing-wave resonances, creating narrowband pressure peaks (+10 dB or more) near room corners and bedheads."
+        }
+      },
+      "center-null-drop": {
+        "verdict": "supported",
+        "reason": "Verified via simModel({Lx:4.2,freqHz:41.0,listenerXFrac:0.50,peqCutDb:0.0}, 'compact', 0) and mid-focus.png: cornerGainDb = +1.17 dB, centerGainDb = pillowGainDb = -12.88 dB, cornerToCenterDropDb = 14.05 dB.",
+        "citations": {}
+      },
+      "cut-only-peq-rule": {
+        "verdict": "qualified",
+        "reason": "Exact verbatim passage matches AbyssMask StandingWaveCalibrator practice bundled in gb55038-peq.txt, and simModel enforces clamp(peqCutDb, -12.0, 0.0). Qualified because the model applies a broadband gain offset (not a high-Q biquad filter) on an implied active signal path rather than canceling passive exterior pipe hum, and this rule is not mandated by GB 55038-2025 itself (all disclosed in limits[2]).",
+        "citations": {
+          "gb55038-peq": "enforce cut-only high-Q parametric equalization (negative gain only, -12 dB to 0 dB) to shave modal pressure peaks. Attempting positive EQ boost at a destructive-interference pressure null cannot cancel the phase cancellation"
+        }
+      },
+      "peq-never-boosts": {
+        "verdict": "supported",
+        "reason": "Sweep across peqCutDb in [-20, -12, -7.5, -6, -5.5, 0, 0.5, 6, 12, NaN] yields appliedPeqDb strictly within [-12.0, 0.0]; UI slider is clamped to min=-12.0, max=0.0.",
+        "citations": {}
+      },
+      "peq-challenge": {
+        "verdict": "supported",
+        "reason": "build.mjs tryOut.checkSrc matches evidence.json checks identically (Lx <= 4.3, |freqHz - 41.0| <= 0.5, listenerXFrac <= 0.10, appliedPeqDb <= -6.0) and passes boundary checks at 40.5/41.5 Hz and -6.0 dB while rejecting -5.5 dB.",
+        "citations": {}
+      }
+    },
+    "stepChecks": [
+      "step 0 (Room modes): Verified in build.mjs and fresh shots/step0-light.png (15:52). Telemetry displays EAR GAIN +1.17 dB, F(1,0,0) 40.83 Hz, PEQ CUT 0 dB; grounded riser pipe, stepped cutaway room, corner bed, rail-mounted probe, rear-wall asymmetric pressure curtain (left peak > right peak, deep center null), and standby-gold PEQ unit with non-crossing conduit all match model.mjs and coverage[0].",
+      "step 1 (Corner boom): Focuses bed_listener/bed_unit/standing_wave at 41.0 Hz, x/Lx = 0.05, PEQ = 0 dB; narration accurately explains |cos| = 1 rigid-wall antinode stacking and matches coverage[1].",
+      "step 2 (Center null): Verified in build.mjs and fresh shots/mid-focus.png (15:52). Telemetry displays EAR GAIN -12.88 dB, F(1,0,0) 40.83 Hz, PEQ CUT 0 dB (14.05 dB drop from corner); probe carriage sits on the center midline aligned with the floor node ring and shortest curtain bar; callouts match coverage[2] cleanly with zero overlap.",
+      "step 3 (Room length): Omits Lx override so compact shows 40.83 Hz and long shows 34.30 Hz, matching narration and coverage[3]; minor nit that switching to long keeps excitation at 41.0 Hz (where f(1,0,0) = 34.30 Hz is not resonantly driven) and scene.mjs does not scale room depth for Ly = 3.8 m.",
+      "step 4 (Cut-only PEQ): Sets peqCutDb = -7.5 dB at 41.0 Hz, x/Lx = 0.05, giving pillowGainDb = -6.33 dB; matches coverage[4] and enforces cut-only range [-12, 0] dB with broadband-offset limitation disclosed in limits[2].",
+      "step 5 (Tame the hum): Resets peqCutDb = 0.0 dB at 41.0 Hz, x/Lx = 0.05; tryOut.checkSrc matches evidence.json peq-challenge checks identically and matches coverage[5]; minor nit that checkSrc omits variant/Ly check."
+    ],
+    "caseChecks": {
+      "compact-f100-baseline": "PASS: Lx=4.2, Ly=3.3, Lz=2.7, f100Hz=40.83 (in [40.78, 40.88]), rawGainDb=1.17, pillowGainDb=1.17, cornerToCenterDropDb=14.05.",
+      "long-f100-shift": "PASS: Lx=5.0, Ly=3.8, Lz=2.7, f100Hz=34.30 (in [34.25, 34.35]), rawGainDb=-3.09 at 41.0 Hz excitation (nearest mode (0,1,0)=45.13 Hz).",
+      "center-null-compact": "PASS: Lx=4.2, freqHz=41.0, listenerXFrac=0.50, appliedPeqDb=0, pillowGainDb=-12.88 (in [-13.2, -12.5]), cornerToCenterDropDb=14.05 (in [13.5, 14.5]).",
+      "peq-cut-only-active": "PASS: Lx=4.2, freqHz=41.0, listenerXFrac=0.05, appliedPeqDb=-7.5, pillowGainDb=-6.33 (in [-6.5, -6.1]).",
+      "challenge-pass-cut6": "PASS: Lx=4.2, freqHz=41.0, listenerXFrac=0.05, appliedPeqDb=-6.0, pillowGainDb=-4.83 (in [-5.0, -4.6]); tryOut.checkSrc=true matches accepted=true.",
+      "challenge-fail-cut55": "PASS: Lx=4.2, freqHz=41.0, listenerXFrac=0.05, appliedPeqDb=-5.5, pillowGainDb=-4.33 (in [-4.5, -4.1]); tryOut.checkSrc=false matches accepted=false."
+    },
+    "status": "pass",
+    "summary": "Independent audit passes with zero blockers: Rayleigh eigenfrequencies, unified complex Lorentzian modal field, cut-only PEQ clamping, source hashes (whitespace-normalized SHA-256), verbatim passages, evidence coverage, challenge gating, and fresh 3D screenshots all agree quantitatively and physically.",
+    "blockers": [],
+    "nits": [
+      "Visual polish: in step0-light.png, the pale clayMid diagonal gimbal yoke struts (yokeL/yokeR) and clayLight cross-spokes inside the ear-probe halo ring have low contrast against the white mattress/background.",
+      "Title truncation in studio header: HTML <title> and config title are 'Bedroom Standing-Wave Lab', whereas the rendered cursive corner heading displays 'Standing-Wave Lab'.",
+      "Challenge & variant edge case: tryOut.checkSrc does not require sim.variant === 'compact', and scene.mjs does not scale room depth for Long's Ly = 3.8 m.",
+      "Defensive clamp behavior: clamp(NaN, -12.0, 0.0) returns -12.0 dB rather than 0.0 dB."
+    ],
+    "verifiedFacts": [
+      "c = 343 m/s rigid-wall Rayleigh eigenfrequencies for 4.2 x 3.3 x 2.7 m: f(1,0,0) = 40.83 Hz, f(0,1,0) = 51.97 Hz, f(0,0,1) = 63.52 Hz (40 modes <= 180 Hz).",
+      "c = 343 m/s rigid-wall Rayleigh eigenfrequencies for 5.0 x 3.8 x 2.7 m: f(1,0,0) = 34.30 Hz, f(0,1,0) = 45.13 Hz, f(0,0,1) = 63.52 Hz (49 modes <= 180 Hz).",
+      "Dynamic upper bounds in computeRoomModes() retain all 98 modes <= 180 Hz at maximum dimensions 6.0 x 5.0 x 3.6 m.",
+      "Unified evalSpatialComplex(xf) drives both telemetry and 17-slice rear-wall curtain identically; corner x/Lx=0.05 is +1.17 dB, center x/Lx=0.50 is -12.88 dB (14.05 dB drop).",
+      "Normalized-whitespace SHA-256 digests match evidence.json exactly for rayleigh-modes and gb55038-peq, with all 4 passages verbatim."
+    ]
+  },
+  "visual": {
+    "status": "pass",
+    "summary": "All four screenshots pass Engine A 3D CAD cutaway verification with physically grounded assemblies, zero floating or clipped geometry, exact 2-callout-per-step budget with no overlapping labels or leaders, clear clearance above subtitles/dock/challenge card, and legible light/dark figure-ground contrast.",
+    "blockers": [],
+    "nits": [
+      "final-step.png: 'Dial PEQ <= -6 dB' anchor dot sits directly on the right end of the orange display bar and its pill overlaps the blank right casing edge of the PEQ unit.",
+      "mid-focus.png: the right rounded edge of the 'Zero-crossing node' pill barely grazes the bottom-left outer casing corner of the desaturated PEQ unit.",
+      "step0-dark.png: the floor turntable outline ring renders as a stark thin white ellipse cropped at viewport edges.",
+      "step0-dark.png: top-right telemetry field labels are slightly dim muted grey against dark obsidian, though numeric readouts remain crisp."
+    ]
+  }
+}

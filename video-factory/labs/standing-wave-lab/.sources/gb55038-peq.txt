@@ -1,0 +1,5 @@
+Low-Frequency Building Noise & Cut-Only Parametric EQ (GB 55038-2025 Residential Project Code, effective 2025-05-01; AbyssMask StandingWaveCalibrator.tsx)
+
+China mandatory national standard GB 55038-2025 brings shared building equipment structure-borne low-frequency noise (elevators, water pumps, transformers) under mandatory residential control and tightens bedroom floor impact noise to <= 65 dB and airborne partition insulation to D_nT,w + C >= 50 dB.
+In small residential bedrooms, 40-160 Hz mechanical hum excites isolated room standing-wave resonances, creating narrowband pressure peaks (+10 dB or more) near room corners and bedheads.
+Room acoustics and AbyssMask's StandingWaveCalibrator enforce cut-only high-Q parametric equalization (negative gain only, -12 dB to 0 dB) to shave modal pressure peaks. Attempting positive EQ boost at a destructive-interference pressure null cannot cancel the phase cancellation; it only wastes amplifier headroom and raises distortion across the rest of the room.

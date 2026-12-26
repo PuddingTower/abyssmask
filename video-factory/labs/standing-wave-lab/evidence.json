@@ -1,0 +1,242 @@
+{
+  "version": 2,
+  "sources": [
+    {
+      "id": "rayleigh-modes",
+      "title": "Rayleigh Rectangular Room Acoustic Eigenmodes (Kinsler et al., Fundamentals of Acoustics, 4th ed., Ch. 9)",
+      "location": "Rigid-wall eigenfrequency formula, spatial cosine pressure distribution, and 4.2m/5.0m axial examples",
+      "revision": "Kinsler-4e-Ch9-Rayleigh-Vol2",
+      "sha256": "ce1433bca9a31cc25ba6644aae9d9e66a13e82ce09f6869a94eb404cc32370be"
+    },
+    {
+      "id": "gb55038-peq",
+      "title": "GB 55038-2025 Residential Project Code & AbyssMask StandingWaveCalibrator.tsx",
+      "location": "Low-frequency building equipment noise and cut-only high-Q PEQ peak shaving (-12 dB to 0 dB)",
+      "revision": "GB55038-2025-05-01-AbyssMask-v0.4.0",
+      "sha256": "00c2ad48d654e7380096c6dfb27c89be295a9d8bdb1fefa2eea0a2eb12634a45"
+    }
+  ],
+  "limits": [
+    "Models an idealized rigid-walled rectangular bedroom (c = 343 m/s) with uniform modal damping (2.1 Hz) across all Rayleigh modes up to 180 Hz; real drywall, windows, furniture, and door openings shift frequencies and broaden Q.",
+    "Telemetry Ear Gain (dB) reports relative normalized modal transfer gain rather than absolute calibrated SPL re 20 uPa; the 3D rear-wall pressure curtain visualizes this exact complex modal envelope at z = 0.25 Lz, y = 0.12 Ly.",
+    "Cut-only PEQ (-12 to 0 dB) originates from room-acoustics practice and AbyssMask StandingWaveCalibrator.tsx (not GB 55038-2025 itself); it applies an illustrative broadband gain offset modeling equalization of an active playback/masking/ANC signal path rather than passive exterior pipe hum."
+  ],
+  "claims": [
+    {
+      "id": "axial-modes",
+      "kind": "sourced",
+      "steps": [0, 3],
+      "sources": ["rayleigh-modes"],
+      "text": "Rigid rectangular walls trap low-frequency standing waves at discrete eigenfrequencies given by f(nx, ny, nz) = (c / 2) * sqrt((nx / Lx)^2 + (ny / Ly)^2 + (nz / Lz)^2), so longer rooms produce lower axial pitch.",
+      "basis": "First axial mode frequency f(1,0,0) = c / (2 * Lx) is inversely proportional to room length Lx at sound speed c = 343 m/s.",
+      "passages": {
+        "rayleigh-modes": "f(nx, ny, nz) = (c / 2) * sqrt((nx / Lx)^2 + (ny / Ly)^2 + (nz / Lz)^2)"
+      }
+    },
+    {
+      "id": "long-mode-shift",
+      "kind": "simulated",
+      "steps": [3],
+      "when": "preset",
+      "variant": "long",
+      "text": "In the Long (5.0 m x 3.8 m) bedroom preset, the first axial eigenfrequency drops to 34.30 Hz (compared with 40.83 Hz at 4.2 m).",
+      "basis": "c / (2 * Lx) = 343 / (2 * 5.0) = 34.30 Hz at Lx = 5.0 m.",
+      "checks": [
+        { "field": "Lx", "eq": 5.0 },
+        { "field": "f100Hz", "min": 34.25, "max": 34.35 }
+      ]
+    },
+    {
+      "id": "compact-mode-baseline",
+      "kind": "simulated",
+      "steps": [0, 3],
+      "when": "preset",
+      "variant": "compact",
+      "text": "In the Compact (4.2 m x 3.3 m) bedroom preset, the first axial eigenfrequency is 40.83 Hz (excited near 41 Hz).",
+      "basis": "c / (2 * Lx) = 343 / (2 * 4.2) = 40.83 Hz at Lx = 4.2 m.",
+      "checks": [
+        { "field": "Lx", "eq": 4.2 },
+        { "field": "f100Hz", "min": 40.78, "max": 40.88 }
+      ]
+    },
+    {
+      "id": "corner-antinode",
+      "kind": "sourced",
+      "steps": [0, 1, 5],
+      "sources": ["rayleigh-modes", "gb55038-peq"],
+      "text": "Structure-borne building equipment hum (40-160 Hz) couples into rigid walls; at rigid walls and corners, |cos(0)| = 1 stacks every mode into a pressure antinode boom (+10 dB or more).",
+      "basis": "Spatial pressure follows cos(nx*pi*x/Lx)*cos(ny*pi*y/Ly)*cos(nz*pi*z/Lz), peaking at rigid boundaries where normal particle velocity is zero.",
+      "passages": {
+        "rayleigh-modes": "At rigid room boundaries and corners (x -> 0 or x -> Lx), |cos(0)| = 1 so every mode reaches a pressure maximum (antinode).",
+        "gb55038-peq": "In small residential bedrooms, 40-160 Hz mechanical hum excites isolated room standing-wave resonances, creating narrowband pressure peaks (+10 dB or more) near room corners and bedheads."
+      }
+    },
+    {
+      "id": "center-null-drop",
+      "kind": "simulated",
+      "steps": [2],
+      "when": "preset",
+      "variant": "compact",
+      "text": "At x/Lx = 0.50 in the 4.2 m room at 41 Hz, the first axial mode crosses zero pressure, cutting modeled ear gain by 14.05 dB (more than 10 dB) relative to the corner (x/Lx = 0.05).",
+      "basis": "cos(pi * 0.50) = 0 removes the (1,0,0) axial component at room midpoint; Lorentzian sum drops from +1.17 dB at x/Lx = 0.05 to -12.88 dB at x/Lx = 0.50 (14.05 dB drop).",
+      "checks": [
+        { "field": "listenerXFrac", "eq": 0.5 },
+        { "field": "cornerToCenterDropDb", "min": 10.0, "max": 18.0 },
+        { "field": "pillowGainDb", "min": -14.0, "max": -11.0 }
+      ]
+    },
+    {
+      "id": "cut-only-peq-rule",
+      "kind": "sourced",
+      "steps": [4, 5],
+      "sources": ["gb55038-peq"],
+      "text": "High-Q parametric EQ is restricted to cut-only negative gain (-12 dB to 0 dB) to shave modal peaks safely; positive boost is clamped to 0 dB because boosting a spatial null cannot undo destructive interference.",
+      "basis": "Direct clamp in simModel: appliedPeqDb = clamp(peqCutDb, -12.0, 0.0), matching AbyssMask StandingWaveCalibrator practice.",
+      "passages": {
+        "gb55038-peq": "enforce cut-only high-Q parametric equalization (negative gain only, -12 dB to 0 dB) to shave modal pressure peaks. Attempting positive EQ boost at a destructive-interference pressure null cannot cancel the phase cancellation"
+      }
+    },
+    {
+      "id": "peq-never-boosts",
+      "kind": "simulated",
+      "steps": [4],
+      "when": "always",
+      "text": "Across every control setting on the cut-only PEQ step, applied PEQ gain stays between -12 dB and 0 dB (never positive).",
+      "basis": "simModel clamps peqCutDb to [-12.0, 0.0] dB.",
+      "checks": [
+        { "field": "appliedPeqDb", "min": -12.0, "max": 0.0 }
+      ]
+    },
+    {
+      "id": "peq-challenge",
+      "kind": "simulated",
+      "steps": [5],
+      "when": "success",
+      "text": "In the Compact (4.2 m x 3.3 m) room (Lx <= 4.3 m) at 41 Hz (40.5-41.5 Hz) with listener near the corner (x/Lx <= 0.10), setting cut-only PEQ to <= -6.0 dB shaves the corner antinode peak by at least 6 dB.",
+      "basis": "All four challenge conditions hold simultaneously: Lx <= 4.3, freqHz in [40.5, 41.5], listenerXFrac <= 0.10, appliedPeqDb <= -6.0.",
+      "checks": [
+        { "field": "Lx", "max": 4.3 },
+        { "field": "freqHz", "min": 40.5, "max": 41.5 },
+        { "field": "listenerXFrac", "max": 0.10 },
+        { "field": "appliedPeqDb", "max": -6.0 }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "title": ["axial-modes"],
+      "narration": ["axial-modes", "corner-antinode", "compact-mode-baseline"],
+      "callout.0": ["corner-antinode"],
+      "callout.1": ["axial-modes"]
+    },
+    {
+      "title": ["corner-antinode"],
+      "narration": ["corner-antinode"],
+      "callout.0": ["corner-antinode"],
+      "callout.1": ["corner-antinode"]
+    },
+    {
+      "title": ["center-null-drop"],
+      "narration": ["center-null-drop"],
+      "callout.0": ["center-null-drop"],
+      "callout.1": ["center-null-drop"]
+    },
+    {
+      "title": ["axial-modes"],
+      "narration": ["axial-modes", "compact-mode-baseline", "long-mode-shift"],
+      "callout.0": ["axial-modes"],
+      "callout.1": ["long-mode-shift"]
+    },
+    {
+      "title": ["cut-only-peq-rule"],
+      "narration": ["cut-only-peq-rule", "peq-never-boosts"],
+      "callout.0": ["cut-only-peq-rule"],
+      "callout.1": ["peq-never-boosts"]
+    },
+    {
+      "title": ["cut-only-peq-rule"],
+      "narration": ["cut-only-peq-rule", "peq-challenge"],
+      "callout.0": ["peq-challenge"],
+      "callout.1": ["corner-antinode"],
+      "prompt": ["peq-challenge"],
+      "success": ["peq-challenge"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "compact-f100-baseline",
+      "claim": "compact-mode-baseline",
+      "step": 0,
+      "variant": "compact",
+      "params": { "Lx": 4.2, "freqHz": 41.0, "listenerXFrac": 0.05, "peqCutDb": 0.0 },
+      "basis": "f(1,0,0) = 343 / (2 * 4.2) = 40.83 Hz.",
+      "checks": [
+        { "field": "Lx", "eq": 4.2 },
+        { "field": "f100Hz", "min": 40.78, "max": 40.88 }
+      ]
+    },
+    {
+      "id": "long-f100-shift",
+      "claim": "long-mode-shift",
+      "step": 3,
+      "variant": "long",
+      "params": { "Lx": 5.0, "freqHz": 41.0, "listenerXFrac": 0.05, "peqCutDb": 0.0 },
+      "basis": "f(1,0,0) = 343 / (2 * 5.0) = 34.30 Hz.",
+      "checks": [
+        { "field": "Lx", "eq": 5.0 },
+        { "field": "f100Hz", "min": 34.25, "max": 34.35 }
+      ]
+    },
+    {
+      "id": "center-null-compact",
+      "claim": "center-null-drop",
+      "step": 2,
+      "variant": "compact",
+      "params": { "Lx": 4.2, "freqHz": 41.0, "listenerXFrac": 0.50, "peqCutDb": 0.0 },
+      "basis": "At x/Lx = 0.50, cos(pi * 0.50) = 0 yields -12.88 dB vs +1.17 dB at corner (14.05 dB drop).",
+      "checks": [
+        { "field": "listenerXFrac", "eq": 0.5 },
+        { "field": "cornerToCenterDropDb", "min": 13.5, "max": 14.5 },
+        { "field": "pillowGainDb", "min": -13.2, "max": -12.5 }
+      ]
+    },
+    {
+      "id": "peq-cut-only-active",
+      "claim": "peq-never-boosts",
+      "step": 4,
+      "variant": "compact",
+      "params": { "Lx": 4.2, "freqHz": 41.0, "listenerXFrac": 0.05, "peqCutDb": -7.5 },
+      "basis": "Cut-only PEQ applies -7.5 dB attenuation to +1.17 dB corner peak -> -6.33 dB.",
+      "checks": [
+        { "field": "appliedPeqDb", "eq": -7.5 },
+        { "field": "pillowGainDb", "min": -6.5, "max": -6.1 }
+      ]
+    },
+    {
+      "id": "challenge-pass-cut6",
+      "claim": "peq-challenge",
+      "step": 5,
+      "variant": "compact",
+      "params": { "Lx": 4.2, "freqHz": 41.0, "listenerXFrac": 0.05, "peqCutDb": -6.0 },
+      "accepted": true,
+      "basis": "Compact room (Lx=4.2 <= 4.3), 41 Hz, corner x/Lx=0.05 <= 0.10, PEQ=-6.0 <= -6.0 passes challenge.",
+      "checks": [
+        { "field": "appliedPeqDb", "eq": -6.0 },
+        { "field": "pillowGainDb", "min": -5.0, "max": -4.6 }
+      ]
+    },
+    {
+      "id": "challenge-fail-cut55",
+      "claim": "peq-challenge",
+      "step": 5,
+      "variant": "compact",
+      "params": { "Lx": 4.2, "freqHz": 41.0, "listenerXFrac": 0.05, "peqCutDb": -5.5 },
+      "accepted": false,
+      "basis": "Nearby wrong answer: PEQ = -5.5 dB fails appliedPeqDb <= -6.0 requirement.",
+      "checks": [
+        { "field": "appliedPeqDb", "eq": -5.5 },
+        { "field": "pillowGainDb", "min": -4.5, "max": -4.1 }
+      ]
+    }
+  ]
+}

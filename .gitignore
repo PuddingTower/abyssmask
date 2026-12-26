@@ -24,6 +24,7 @@ video-factory/**/shots/
 video-factory/**/critique/
 video-factory/**/dist/
 video-factory/**/.hyperframes/
+video-factory/**/review_brief.txt
 __pycache__/
 *.pyc
 *.mp4

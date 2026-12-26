@@ -1,0 +1,16 @@
+Rayleigh Rectangular Room Acoustic Eigenmodes (Kinsler et al., Fundamentals of Acoustics, 4th ed., Ch. 9; Lord Rayleigh, The Theory of Sound, Vol. II)
+
+In a rectangular enclosure of rigid walls with interior dimensions Lx, Ly, Lz and speed of sound c = 343 m/s (air at 20 deg C), standing-wave normal modes occur at discrete eigenfrequencies:
+  f(nx, ny, nz) = (c / 2) * sqrt((nx / Lx)^2 + (ny / Ly)^2 + (nz / Lz)^2)
+where nx, ny, nz are nonnegative integers not all zero.
+Axial modes have one nonzero index (e.g., (1,0,0) at f = c / (2 * Lx)), tangential modes have two nonzero indices, and oblique modes have three.
+For a 4.2 m x 3.3 m x 2.7 m bedroom at c = 343 m/s:
+  f(1,0,0) = 343 / (2 * 4.2) = 40.83 Hz
+  f(0,1,0) = 343 / (2 * 3.3) = 51.97 Hz
+  f(0,0,1) = 343 / (2 * 2.7) = 63.52 Hz
+For a 5.0 m x 3.8 m x 2.7 m bedroom at c = 343 m/s:
+  f(1,0,0) = 343 / (2 * 5.0) = 34.30 Hz
+
+The spatial acoustic pressure distribution of each rigid-wall mode follows:
+  p(x, y, z) proportional to cos(nx * pi * x / Lx) * cos(ny * pi * y / Ly) * cos(nz * pi * z / Lz)
+At rigid room boundaries and corners (x -> 0 or x -> Lx), |cos(0)| = 1 so every mode reaches a pressure maximum (antinode). For odd axial modes such as (1,0,0), the room midpoint x = Lx / 2 satisfies cos(pi / 2) = 0, forming a deep pressure null (node).

@@ -1,0 +1,365 @@
+{
+  "url": "http://127.0.0.1:61882/standing-wave-lab.html",
+  "viewports": {
+    "1440x900": {
+      "canvas_std": 37.76,
+      "errors": [],
+      "mode": "interactive",
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ]
+    },
+    "1280x800": {
+      "canvas_std": 37.09,
+      "errors": [],
+      "mode": "interactive",
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ]
+    },
+    "844x390": {
+      "canvas_std": 33.38,
+      "errors": [],
+      "mode": "interactive",
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ]
+    },
+    "360x640": {
+      "canvas_std": 38.51,
+      "errors": [],
+      "mode": "interactive",
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ]
+    }
+  },
+  "step_states": [
+    {
+      "step": 0,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "noise_source",
+          "label": "Structural riser vibration",
+          "x": 120,
+          "y": 314,
+          "w": 160,
+          "h": 28,
+          "ax": 334,
+          "ay": 328
+        },
+        {
+          "target": "standing_wave",
+          "label": "Axial standing wave",
+          "x": 457,
+          "y": 163,
+          "w": 134,
+          "h": 28,
+          "ax": 524,
+          "ay": 243
+        }
+      ],
+      "mode": "studio"
+    },
+    {
+      "step": 1,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "bed_listener",
+          "label": "Corner pressure antinode",
+          "x": 499,
+          "y": 471,
+          "w": 168,
+          "h": 28,
+          "ax": 583,
+          "ay": 425
+        },
+        {
+          "target": "standing_wave",
+          "label": "Peak pressure ridge",
+          "x": 607,
+          "y": 136,
+          "w": 135,
+          "h": 28,
+          "ax": 674,
+          "ay": 216
+        }
+      ],
+      "mode": "studio"
+    },
+    {
+      "step": 2,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "-12.88 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "bed_listener",
+          "label": "Mid-room pressure null",
+          "x": 638,
+          "y": 344,
+          "w": 153,
+          "h": 28,
+          "ax": 714,
+          "ay": 424
+        },
+        {
+          "target": "node_zone",
+          "label": "Zero-crossing node",
+          "x": 775,
+          "y": 538,
+          "w": 135,
+          "h": 28,
+          "ax": 721,
+          "ay": 552
+        }
+      ],
+      "mode": "studio"
+    },
+    {
+      "step": 3,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "room_shell",
+          "label": "Room length Lx",
+          "x": 783,
+          "y": 107,
+          "w": 111,
+          "h": 28,
+          "ax": 839,
+          "ay": 187
+        },
+        {
+          "target": "standing_wave",
+          "label": "Shifted eigenmode",
+          "x": 468,
+          "y": 333,
+          "w": 131,
+          "h": 28,
+          "ax": 533,
+          "ay": 287
+        }
+      ],
+      "mode": "studio"
+    },
+    {
+      "step": 4,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "-6.33 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "-7.5 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "peq_shaver",
+          "label": "Cut-only PEQ (-12 to 0 dB)",
+          "x": 987,
+          "y": 514,
+          "w": 169,
+          "h": 28,
+          "ax": 933,
+          "ay": 528
+        },
+        {
+          "target": "bed_listener",
+          "label": "Tamed pillow level",
+          "x": 300,
+          "y": 293,
+          "w": 125,
+          "h": 28,
+          "ax": 363,
+          "ay": 373
+        }
+      ],
+      "mode": "studio"
+    },
+    {
+      "step": 5,
+      "telemetry": [
+        {
+          "id": "pillowGainDb",
+          "label": "Ear Gain",
+          "value": "+1.17 dB"
+        },
+        {
+          "id": "f100Hz",
+          "label": "f(1,0,0)",
+          "value": "40.83 Hz"
+        },
+        {
+          "id": "appliedPeqDb",
+          "label": "PEQ cut",
+          "value": "0 dB"
+        }
+      ],
+      "callouts": [
+        {
+          "target": "peq_shaver",
+          "label": "Dial PEQ <= -6 dB",
+          "x": 975,
+          "y": 445,
+          "w": 121,
+          "h": 28,
+          "ax": 921,
+          "ay": 459
+        },
+        {
+          "target": "bed_listener",
+          "label": "Corner ear probe",
+          "x": 326,
+          "y": 420,
+          "w": 119,
+          "h": 28,
+          "ax": 499,
+          "ay": 434
+        }
+      ],
+      "mode": "studio"
+    }
+  ],
+  "variant_check": {
+    "compact_f100": 40.83,
+    "long_f100": 34.3
+  },
+  "challenge_check": {
+    "at_minus_5_5": false,
+    "at_minus_6_0": true,
+    "revert_minus_5_0": false
+  },
+  "passed": true,
+  "failures": [],
+  "warnings": []
+}
