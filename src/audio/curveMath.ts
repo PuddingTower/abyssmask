@@ -225,11 +225,14 @@ export function evaluateTimelineAt(
   const rampMin = Math.max(0.1, timeline.effectiveRampMin);
   const avgSlopeDbPerMin = normalizeZero(timeline.deltaDb / rampMin);
   const peakSlopeDbPerMin = normalizeZero((1.875 * timeline.deltaDb) / rampMin);
-  const highShelfDb = config.isoCompensation ? normalizeZero(-0.35 * deltaFromDeepDb) : 0;
+  const deepWarmthDb = stage === 'deep-sleep' ? 1.5 : stage === 'ramp' ? 1.5 * (1 - stageProgress01) : 0;
+  const highShelfDb = config.isoCompensation
+    ? normalizeZero(-(0.36 * deltaFromDeepDb + deepWarmthDb))
+    : 0;
 
-  // Bottom-Up acoustic scene crossfade filters (logarithmic frequency sweep)
+  // Bottom-Up acoustic scene crossfade filters (full wideband 8200 Hz unlock at morphMix = 1)
   const clampedMorph = clamp(morphMix, 0, 1);
-  const newLpfHz = 90 * Math.pow(1800 / 90, clampedMorph);
+  const newLpfHz = 90 * Math.pow(8200 / 90, clampedMorph);
   const oldHpfHz = 40 * Math.pow(260 / 40, clampedMorph);
 
   const remainingMs = Math.max(0, timeline.alarmMs - t);

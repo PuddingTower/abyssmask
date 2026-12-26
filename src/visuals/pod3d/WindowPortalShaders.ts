@@ -329,11 +329,36 @@ void main() {
 `;
 
 // -----------------------------------------------------------------------------
-// 2. TRAIN PORTAL SHADER (Lush 32-deg Raindrops + Bokeh Trails + Wet Pines + 15s 2000K Lantern)
+// 2. TRAIN PORTAL SHADER (3-Scale Glass Beads & Meandering Rivulets + Defocused Rain-Mist Bokeh + Breath Fog)
 // -----------------------------------------------------------------------------
 const TRAIN_PORTAL_FRAG = /* glsl */ `
 ${PORTAL_SHARED_HEADER_GLSL}
 
+// Scale 1: Dense O(1) stationary & micro-breathing fine condensation / mist droplets pinned on glass
+vec3 evalMicroPinnedBeads(vec2 glassP, float theta, float freq, float seed, float weather) {
+  const float C18 = 0.9510565;
+  const float S18 = 0.3090170;
+  vec2 g = mat2(C18, S18, -S18, C18) * glassP * freq;
+  vec2 id = floor(g);
+  vec2 lv = fract(g) - 0.5;
+  vec2 rnd = hash22(id + vec2(seed * 13.1, seed * 7.7));
+
+  float spawnThresh = mix(0.62, 0.20, weather);
+  if (rnd.x < spawnThresh) {
+    return vec3(0.0);
+  }
+
+  vec2 center = (rnd - 0.5) * 0.52;
+  vec2 dp = lv - center;
+  float breath = 0.90 + 0.10 * sin(2.0 * theta + rnd.y * TAU);
+  float rad = mix(0.11, 0.26, fract(rnd.x * 17.3)) * breath;
+  float dist = length(dp * vec2(1.0, 0.88));
+  float mask = smoothstep(rad, rad * 0.38, dist);
+  vec2 n2d = mat2(C18, -S18, S18, C18) * (dp / max(rad, 0.02)) * mask;
+  return vec3(n2d, mask);
+}
+
+// Scale 2 & 3: Wind-sheared sliding raindrops + meandering refractive water-film rivulet trails
 vec4 evalSlantedTrainRain(
   vec2 glassP,
   float phase,
@@ -362,104 +387,146 @@ vec4 evalSlantedTrainRain(
   float wrappedIy = mod(iy, modM);
   vec2 cellRand = hash22(vec2(ix + layerSeed * 17.0, wrappedIy + layerSeed * 11.0));
 
-  float threshold = mix(0.46, 0.08, clamp(weather, 0.0, 1.0));
+  float threshold = mix(0.48, 0.07, clamp(weather, 0.0, 1.0));
   if (cellRand.y < threshold) {
     return vec4(0.0);
   }
 
   float slipAngle = float(mSlip) * theta + cellRand.x * TAU;
-  float dropY = 0.20 * (sin(slipAngle) + 0.25 * sin(2.0 * slipAngle));
-  float meander = 0.045 * sin(q.y * 12.0 + colSeed * TAU);
-  float xCenter = (cellRand.x - 0.5) * 0.42 + meander;
+  float dropY = 0.21 * (sin(slipAngle) + 0.30 * sin(2.0 * slipAngle));
+  float meander =
+    0.056 * sin(q.y * 11.0 + colSeed * TAU) +
+    0.024 * sin(q.y * 27.0 - colSeed * 4.3);
+  float xCenter = (cellRand.x - 0.5) * 0.40 + meander;
 
   vec2 deltaP = vec2((localX - xCenter) / cols, (localY - dropY) / rows);
-  float dropRad = mix(0.0095, 0.0175, cellRand.y) * (7.4 / cols);
+  float dropRad = mix(0.0092, 0.0185, cellRand.y) * (7.4 / cols);
 
   vec2 teardrop = deltaP;
-  teardrop.y *= (deltaP.y < 0.0) ? 0.64 : 1.08;
+  teardrop.y *= (deltaP.y < 0.0) ? 0.62 : 1.12;
   float distDrop = length(teardrop);
-  float dropMask = smoothstep(dropRad, dropRad * 0.54, distDrop);
+  float dropMask = smoothstep(dropRad, dropRad * 0.48, distDrop);
+  vec2 headNorm = vec2(deltaP.x, -deltaP.y) / max(dropRad, 0.0005);
 
-  vec2 localNorm = vec2(deltaP.x, -deltaP.y) / max(dropRad, 0.0005);
+  float trailAlong = smoothstep(-0.49, dropY, localY);
+  float aboveDrop = smoothstep(dropY + dropRad * rows * 0.28, dropY - 0.006, localY) * trailAlong;
+  float trailPinch = 0.78 + 0.22 * sin(q.y * 34.0 + cellRand.y * TAU);
+  float trailHalfW = dropRad * mix(0.20, 0.68, trailAlong) * trailPinch;
+  float wipedTrail = smoothstep(trailHalfW, trailHalfW * 0.10, abs(deltaP.x)) * aboveDrop;
+  vec2 rivuletNorm = vec2(deltaP.x / max(trailHalfW, 0.0004), 0.08) * wipedTrail * 0.44;
+
+  float beadFreq = 44.0;
+  float beadLocalY = (fract(q.y * beadFreq + colSeed * 7.0) - 0.5) / beadFreq;
+  float beadRad = dropRad * 0.34 * sqrt(trailAlong) * smoothstep(0.0, 0.11, dropY - localY);
+  vec2 beadDelta = vec2(deltaP.x, beadLocalY);
+  float beadMask =
+    smoothstep(beadRad, beadRad * 0.30, length(beadDelta)) *
+    aboveDrop *
+    step(0.0010, beadRad);
+  vec2 beadNorm = vec2(beadDelta.x, -beadDelta.y) / max(beadRad, 0.0005);
+
+  float combinedDrop = clamp(dropMask + beadMask * 0.80, 0.0, 1.0);
+  vec2 localNorm = mix(rivuletNorm + beadNorm * beadMask * 0.75, headNorm, dropMask);
   vec2 worldNorm2D = mat2(C32, -S32, S32, C32) * localNorm;
 
-  float trailAlong = smoothstep(-0.48, dropY, localY);
-  float aboveDrop = smoothstep(dropY + dropRad * rows * 0.25, dropY - 0.008, localY) * trailAlong;
-  float trailHalfW = dropRad * mix(0.24, 0.72, trailAlong);
-  float wipedTrail = smoothstep(trailHalfW, trailHalfW * 0.14, abs(deltaP.x)) * aboveDrop;
-
-  float beadFreq = 42.0;
-  float beadLocalY = (fract(q.y * beadFreq + colSeed * 7.0) - 0.5) / beadFreq;
-  float beadRad = dropRad * 0.30 * sqrt(trailAlong) * smoothstep(0.0, 0.12, dropY - localY);
-  float beadMask = smoothstep(beadRad, beadRad * 0.32, length(vec2(deltaP.x, beadLocalY))) * aboveDrop * step(0.0012, beadRad);
-
-  float combinedDrop = clamp(dropMask + beadMask * 0.76, 0.0, 1.0);
   return vec4(worldNorm2D, combinedDrop, clamp(wipedTrail + combinedDrop, 0.0, 1.0));
 }
 
-vec3 evalTrainNightLandscape(vec2 pExt, float phase, float theta, float weather) {
-  const vec3 C_SKY_TOP = vec3(0.008, 0.014, 0.021);
-  const vec3 C_SKY_HOR = vec3(0.026, 0.040, 0.054);
+// Soft defocused wet forest & cinematic bokeh exterior (camera focused on rain-covered glass!)
+vec3 evalTrainNightLandscape(vec2 pExt, float phase, float theta, float weather, float blurBoost) {
+  const vec3 C_SKY_TOP = vec3(0.007, 0.014, 0.015);
+  const vec3 C_SKY_HOR = vec3(0.022, 0.038, 0.040);
 
   float skyT = clamp((pExt.y + 0.26) / 0.68, 0.0, 1.0);
   vec3 col = mix(C_SKY_HOR, C_SKY_TOP, smoothstep(0.0, 1.0, skyT));
 
-  float cloud = noise2DPeriodicX(vec2(pExt.x * 2.4 + phase * 8.0, pExt.y * 3.8 + 2.1), 8.0);
-  col += vec3(0.011, 0.017, 0.022) * (cloud - 0.42);
+  float cloud = noise2DPeriodicX(vec2(pExt.x * 2.4 + phase * 8.0, pExt.y * 3.6 + 2.1), 8.0);
+  col += vec3(0.010, 0.018, 0.019) * (cloud - 0.40) * (0.8 + 0.4 * weather);
 
-  // Far mountain ridge
+  float dofSoft = 0.022 + 0.018 * blurBoost;
   float xFar = pExt.x * 2.6 + phase * 4.0;
-  float ridgeFar = -0.01 + 0.078 * (noise2DPeriodicX(vec2(xFar, 1.4), 4.0) - 0.5);
-  col = mix(col, vec3(0.012, 0.019, 0.026), smoothstep(ridgeFar + 0.014, ridgeFar - 0.014, pExt.y) * 0.90);
+  float ridgeFar = -0.005 + 0.080 * (noise2DPeriodicX(vec2(xFar, 1.4), 4.0) - 0.5);
+  col = mix(
+    col,
+    vec3(0.010, 0.020, 0.021),
+    smoothstep(ridgeFar + dofSoft, ridgeFar - dofSoft, pExt.y) * 0.88
+  );
 
-  // Distant warm village pinpoints nestled along valley foot (integer periodic x)
-  float vilCell = floor(pExt.x * 16.0 + phase * 8.0);
-  float vilLocalX = fract(pExt.x * 16.0 + phase * 8.0) - 0.5;
+  // Out-of-focus warm 2000K village & wet-highway bokeh discs
+  float vilCoord = pExt.x * 12.0 + phase * 8.0;
+  float vilCell = floor(vilCoord);
+  float vilLocalX = (fract(vilCoord) - 0.5) / 12.0;
   float vilSeed = hash11(mod(vilCell, 8.0) * 19.3 + 2.7);
-  if (vilSeed > 0.58) {
-    float vy = -0.095 + (vilSeed - 0.58) * 0.08;
-    float vd = length(vec2(vilLocalX * 0.06, pExt.y - vy));
-    col += vec3(0.95, 0.52, 0.16) * exp(-vd * 58.0) * 0.28;
+  if (vilSeed > 0.46) {
+    float vy = -0.092 + (vilSeed - 0.46) * 0.095;
+    float bokehR = (0.018 + 0.016 * fract(vilSeed * 13.7)) * (1.0 + 0.35 * blurBoost);
+    float vd = length(vec2(vilLocalX, pExt.y - vy));
+    float disc = smoothstep(bokehR, bokehR * 0.32, vd);
+    float softRing = 0.76 + 0.30 * smoothstep(bokehR * 0.48, bokehR * 0.88, vd);
+    vec3 bokehTint = mix(vec3(0.96, 0.52, 0.17), vec3(0.84, 0.60, 0.26), fract(vilSeed * 7.1));
+    col += bokehTint * disc * softRing * 0.24;
   }
 
-  // Mid speeding pine forest silhouette + wetland mist
-  float xMid = pExt.x * 6.5 + phase * 16.0;
-  float pineCanopy = -0.09 + 0.068 * (noise2DPeriodicX(vec2(xMid * 0.5, 4.3), 8.0) - 0.5)
-    + 0.032 * (noise2DPeriodicX(vec2(xMid * 3.0, 9.1), 48.0) - 0.5);
-  float marshMist = exp(-pow((pExt.y + 0.12) / 0.042, 2.0)) * (0.35 + 0.45 * weather);
-  col += vec3(0.016, 0.025, 0.031) * marshMist;
-  col = mix(col, vec3(0.005, 0.009, 0.013), smoothstep(pineCanopy + 0.010, pineCanopy - 0.010, pExt.y) * 0.94);
+  // Mid defocused dark-emerald wet forest canopy + luminous wetland rain-fog
+  float xMid = pExt.x * 6.0 + phase * 16.0;
+  float pineCanopy =
+    -0.085 +
+    0.070 * (noise2DPeriodicX(vec2(xMid * 0.5, 4.3), 8.0) - 0.5) +
+    0.028 * (noise2DPeriodicX(vec2(xMid * 2.0, 9.1), 32.0) - 0.5);
+  float marshMist = exp(-pow((pExt.y + 0.11) / 0.056, 2.0)) * (0.42 + 0.52 * weather);
+  col += vec3(0.016, 0.029, 0.030) * marshMist;
+  col = mix(
+    col,
+    vec3(0.005, 0.013, 0.013),
+    smoothstep(pineCanopy + dofSoft * 0.85, pineCanopy - dofSoft * 0.85, pExt.y) * 0.92
+  );
 
-  // Near rushing pine tree tops
-  float xNear = pExt.x * 11.0 + phase * 32.0;
-  float nearPines = -0.18 + 0.055 * (noise2DPeriodicX(vec2(xNear, 6.7), 32.0) - 0.5);
-  col = mix(col, vec3(0.003, 0.005, 0.007), smoothstep(nearPines + 0.012, nearPines - 0.012, pExt.y) * 0.96);
+  // Near rushing soft-blurred wet broadleaf & pine tree shadows
+  float xNear = pExt.x * 9.5 + phase * 24.0;
+  float nearTrees = -0.17 + 0.062 * (noise2DPeriodicX(vec2(xNear, 6.7), 24.0) - 0.5);
+  float crownSwirl = 0.038 * max(0.0, sin(xNear * TAU * 0.25 + 1.1)) * smoothstep(0.3, 0.8, noise2DPeriodicX(vec2(xNear * 0.5, 2.3), 12.0));
+  float nearEdge = nearTrees + crownSwirl;
+  col = mix(
+    col,
+    vec3(0.003, 0.008, 0.008),
+    smoothstep(nearEdge + dofSoft * 0.95, nearEdge - dofSoft * 0.95, pExt.y) * 0.94
+  );
 
-  // Passing overhead catenary gantries (K = 6 per 30s)
+  // Softly defocused passing overhead catenary gantries (K = 6 per 30s)
   float gantryPhase = fract(pExt.x * 0.55 + phase * 6.0);
   float mastDist = abs(gantryPhase - 0.5);
-  float mastMask = smoothstep(0.022, 0.010, mastDist) * step(pExt.y, 0.34);
-  float crossArm = smoothstep(0.014, 0.005, abs(pExt.y - 0.27)) * smoothstep(0.14, 0.02, mastDist);
-  float wire = smoothstep(0.0045, 0.0012, abs(pExt.y - (0.24 + 0.025 * pow(gantryPhase - 0.5, 2.0) * 4.0)));
-  col = mix(col, vec3(0.004, 0.005, 0.007), clamp(mastMask * 0.85 + crossArm * 0.75 + wire * 0.38, 0.0, 1.0) * 0.82);
+  float mastMask = smoothstep(0.028, 0.011, mastDist) * step(pExt.y, 0.34);
+  float crossArm = smoothstep(0.018, 0.005, abs(pExt.y - 0.27)) * smoothstep(0.15, 0.02, mastDist);
+  float wire = smoothstep(0.0055, 0.0014, abs(pExt.y - (0.24 + 0.025 * pow(gantryPhase - 0.5, 2.0) * 4.0)));
+  col = mix(col, vec3(0.004, 0.007, 0.007), clamp(mastMask * 0.78 + crossArm * 0.68 + wire * 0.32, 0.0, 1.0) * 0.80);
 
-  // Every 15s (2 cycles per 30s): warm 2000K trackside station signal lantern sweeps across!
+  // Exterior slanting rain-mist sheen
+  float extRain = sin((pExt.x * 18.0 + pExt.y * 9.5) + theta * 12.0);
+  col += vec3(0.008, 0.014, 0.014) * smoothstep(0.55, 0.98, extRain) * weather * 0.32;
+
+  // Every 15s (2 cycles per 30s): warm 2000K trackside lantern bokeh + wet-glass anamorphic bloom
   float sigCycle = fract(phase * 2.0 + 0.18);
   float sigX = mix(0.68, -0.68, sigCycle);
   vec2 sigPos = vec2(sigX, -0.045);
   float dSig = length(pExt - sigPos);
   const vec3 C_SIGNAL_2000K = vec3(1.0, 0.56, 0.20);
   float sigWindow = smoothstep(0.0, 0.12, sigCycle) * smoothstep(1.0, 0.88, sigCycle);
-  float sigCore = exp(-dSig * 26.0) * 0.62 + exp(-dSig * 7.2) * 0.20;
-  float anamorphic = exp(-abs(pExt.y - sigPos.y) * 44.0) * exp(-abs(pExt.x - sigPos.x) * 3.8) * 0.22;
-  col += C_SIGNAL_2000K * (sigCore + anamorphic) * sigWindow;
+  float sigBokeh = smoothstep(0.052 + 0.018 * blurBoost, 0.014, dSig) * 0.52;
+  float sigHalo = exp(-dSig * 7.0) * 0.24;
+  float anamorphic = exp(-abs(pExt.y - sigPos.y) * 38.0) * exp(-abs(pExt.x - sigPos.x) * 3.4) * 0.22;
+  col += C_SIGNAL_2000K * (sigBokeh + sigHalo + anamorphic) * sigWindow;
 
-  // Secondary warm station crossing bokeh (1 cycle per 30s)
+  // Secondary warm station crossing bokeh cluster (1 cycle per 30s)
   float farCycle = fract(phase + 0.62);
   vec2 farBokeh = vec2(mix(0.58, -0.58, farCycle), -0.10);
   float dFar = length(pExt - farBokeh);
-  float farDisc = smoothstep(0.044, 0.014, dFar) * smoothstep(0.0, 0.15, farCycle) * smoothstep(1.0, 0.85, farCycle);
-  col += vec3(0.92, 0.50, 0.18) * farDisc * 0.24;
+  float farR = 0.048 + 0.014 * blurBoost;
+  float farDisc =
+    smoothstep(farR, farR * 0.30, dFar) *
+    (0.75 + 0.30 * smoothstep(farR * 0.50, farR * 0.90, dFar)) *
+    smoothstep(0.0, 0.15, farCycle) *
+    smoothstep(1.0, 0.85, farCycle);
+  col += vec3(0.94, 0.52, 0.18) * farDisc * 0.28;
 
   return col;
 }
@@ -475,27 +542,46 @@ void main() {
   float rimNorm;
   vec2 pRay = computePortalRayCoord(rayDir, glassP, rimNorm);
 
-  vec4 r1 = evalSlantedTrainRain(glassP * 1.48, phase, theta, 7.2, 4.4, 8.0, 8.0, 2, 1.9, weather);
-  vec4 r2 = evalSlantedTrainRain(glassP * 1.48 + vec2(0.07, 0.04), phase, theta, 12.2, 6.4, 12.0, 12.0, 3, 5.7, weather);
+  vec4 r1 = evalSlantedTrainRain(glassP * 1.44, phase, theta, 7.0, 4.2, 6.0, 6.0, 1, 1.9, weather);
+  vec4 r2 = evalSlantedTrainRain(glassP * 1.44 + vec2(0.07, 0.04), phase, theta, 13.0, 6.8, 12.0, 12.0, 2, 5.7, weather);
 
   float edgeDry = smoothstep(1.0, 0.92, rimNorm);
   r1.zw *= edgeDry;
   r2.zw *= edgeDry;
 
-  float totalDrop = clamp(r1.z + r2.z * (1.0 - r1.z), 0.0, 1.0);
-  float totalWet = clamp(r1.w + r2.w * (1.0 - r1.w), 0.0, 1.0);
-  vec2 dropNorm = mix(r2.xy * r2.z, r1.xy, r1.z);
+  float slidingDrop = clamp(r1.z + r2.z * (1.0 - r1.z), 0.0, 1.0);
+  float wipedWake = clamp(r1.w + r2.w * (1.0 - r1.w), 0.0, 1.0);
 
-  vec2 refr = dropNorm * 0.088 * (0.35 + 0.65 * totalDrop);
-  vec3 extCol = evalTrainNightLandscape(pRay + refr, phase, theta, weather);
+  vec3 m1 = evalMicroPinnedBeads(glassP * 1.44, theta, 26.0, 2.3, weather);
+  vec3 m2 = evalMicroPinnedBeads(glassP * 1.44 + vec2(0.13, -0.09), theta, 44.0, 8.9, weather);
+  float microMask = clamp(m1.z + m2.z * 0.75, 0.0, 1.0) * (1.0 - wipedWake * 0.88) * edgeDry;
+  vec2 microNorm = (m1.xy + m2.xy * 0.70) * (1.0 - wipedWake * 0.88) * edgeDry;
 
-  // Subtle glistening wiped rain streaks & convex drop speculars catching warm bedside + signal light!
-  float dropRim = pow(clamp(length(dropNorm), 0.0, 1.2), 2.2) * totalDrop;
+  float sillBias = smoothstep(0.08, -0.26, glassP.y);
+  float fogNoise = 0.82 + 0.18 * noise2D(glassP * 9.5 + vec2(1.7, 3.1));
+  float breathFog =
+    clamp(smoothstep(0.64, 0.98, rimNorm) * 0.78 + sillBias * 0.34, 0.0, 1.0) *
+    fogNoise *
+    (1.0 - wipedWake * 0.78) *
+    (0.32 + 0.44 * weather);
+
+  float totalDrop = clamp(slidingDrop + microMask * 0.62, 0.0, 1.0);
+  float totalWet = clamp(wipedWake + microMask * 0.45, 0.0, 1.0);
+  vec2 slidingNorm = mix(r2.xy, r1.xy, clamp(r1.w * 1.15, 0.0, 1.0));
+  vec2 dropNorm = slidingNorm + microNorm * 0.46;
+
+  vec2 refr = dropNorm * 0.092 * (0.30 + 0.70 * totalDrop);
+  vec3 extCol = evalTrainNightLandscape(pRay + refr, phase, theta, weather, breathFog + microMask * 0.25);
+
+  vec3 fogVeilTint = vec3(0.022, 0.035, 0.036) + uLampColor * (0.025 + 0.045 * uLampLevel);
+  extCol = mix(extCol, extCol * 0.86 + fogVeilTint, breathFog * 0.46);
+
+  float dropRim = pow(clamp(length(dropNorm), 0.0, 1.25), 2.15) * (0.35 + 0.65 * totalDrop);
   float warmCatch = clamp(-dropNorm.y * 0.72 + dropNorm.x * 0.45, 0.0, 1.0) * totalDrop;
-  extCol += vec3(0.10, 0.14, 0.18) * (dropRim * 0.42 + totalWet * 0.035);
-  extCol += uLampColor * warmCatch * (0.06 + 0.14 * uLampLevel);
+  extCol += vec3(0.085, 0.132, 0.136) * (dropRim * 0.38 + totalWet * 0.032);
+  extCol += uLampColor * warmCatch * (0.065 + 0.145 * uLampLevel);
 
-  vec3 finalCol = applyDualPanePhysicalGlass(extCol, rayDir, glassP, rimNorm, theta, 0.48 + 0.30 * weather);
+  vec3 finalCol = applyDualPanePhysicalGlass(extCol, rayDir, glassP, rimNorm, theta, 0.44 + 0.28 * weather);
   gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
 }
 `;
@@ -625,31 +711,91 @@ void main() {
 `;
 
 // -----------------------------------------------------------------------------
-// 4. TENT PORTAL SHADER (Fine Layered Forest Rain + Eave Beads + Crisp Sheltered 1600K Campfire)
+// 4. TENT PORTAL SHADER (3-Depth Misty Forest Trunks + Diffused Rain Veil + Drip Ripples + 1600K Campfire)
 // -----------------------------------------------------------------------------
 const TENT_PORTAL_FRAG = /* glsl */ `
 ${PORTAL_SHARED_HEADER_GLSL}
 
-// Crisp delicate multi-depth falling rain filaments (replaces blurry grey V3 paint stripes!)
-float evalFineForestRainLayer(vec2 p, float phase, float cols, float speedCycles, float seed) {
-  // Slight 9-degree natural forest drizzle slant
-  vec2 q = mat2(0.987, 0.156, -0.156, 0.987) * p;
+// O(1) cell-hashed vertical wet forest tree trunks + bark relief + lateral branch stubs
+vec2 evalMistyForestTrunks(
+  vec2 p,
+  float freq,
+  float seed,
+  float minY,
+  float maxY,
+  float spawnKeep,
+  float clearCenterX
+) {
+  float gx = p.x * freq;
+  float ix = floor(gx);
+  float fx = fract(gx) - 0.5;
+  vec2 rnd = hash22(vec2(ix + seed * 11.3, seed * 5.7));
+
+  if (rnd.x < spawnKeep) {
+    return vec2(0.0);
+  }
+
+  float cellWorldX = (ix + 0.5) / freq;
+  if (clearCenterX > 0.0 && abs(cellWorldX - 0.11) < clearCenterX) {
+    return vec2(0.0);
+  }
+
+  float hNorm = clamp((p.y - minY) / max(maxY - minY, 0.05), 0.0, 1.0);
+  float lean = (rnd.y - 0.5) * 0.18 * (hNorm - 0.35);
+  float barkWarp = (noise2D(vec2(p.y * 14.0 + seed * 3.0, ix * 2.7)) - 0.5) * 0.045;
+  float center = (rnd.x - 0.5) * 0.44 + lean + barkWarp;
+
+  float rootFlare = 1.0 + 0.48 * exp(-hNorm * 7.5);
+  float halfW = mix(0.055, 0.125, fract(rnd.y * 13.7)) * rootFlare * (1.05 - 0.22 * hNorm);
+  float dx = fx - center;
+
+  float trunk =
+    smoothstep(halfW, halfW * 0.68, abs(dx)) *
+    smoothstep(minY - 0.02, minY + 0.02, p.y) *
+    smoothstep(maxY + 0.05, maxY - 0.04, p.y);
+
+  float boughWave = sin(p.y * 38.0 + ix * 4.1);
+  float boughSpan = halfW * (1.0 + 1.85 * smoothstep(0.22, 0.85, hNorm) * smoothstep(0.45, 0.96, boughWave));
+  float bough =
+    smoothstep(boughSpan, boughSpan * 0.45, abs(dx)) *
+    smoothstep(0.20, 0.40, hNorm) *
+    smoothstep(1.02, 0.78, hNorm) *
+    0.72;
+
+  float mask = clamp(max(trunk, bough), 0.0, 1.0);
+  float cylSide = clamp(dx / max(halfW, 0.01), -1.0, 1.0);
+  return vec2(mask, cylSide);
+}
+
+// Multi-speed, multi-thickness slanted forest rain filaments (exact 30.0s integer speedCycles)
+float evalFineForestRainLayer(
+  vec2 p,
+  float phase,
+  float cols,
+  float speedCycles,
+  float slantSin,
+  float widthScale,
+  float seed
+) {
+  float slantCos = sqrt(max(0.0, 1.0 - slantSin * slantSin));
+  vec2 q = mat2(slantCos, slantSin, -slantSin, slantCos) * p;
   float gx = q.x * cols;
   float ix = floor(gx);
   float fx = fract(gx) - 0.5;
   float colRnd = hash11(ix * 13.37 + seed * 31.1);
-  if (colRnd < 0.22) return 0.0;
+  if (colRnd < 0.16) return 0.0;
 
-  float gy = q.y * 4.2 + phase * speedCycles + colRnd * 12.0;
+  float gy = q.y * 4.0 + phase * speedCycles + colRnd * speedCycles;
   float iy = floor(gy);
   float fy = fract(gy);
   float cellRnd = hash12(vec2(ix + seed * 7.0, mod(iy, speedCycles)));
-  if (cellRnd < 0.38) return 0.0;
+  if (cellRnd < 0.30) return 0.0;
 
-  float xOff = (cellRnd - 0.5) * 0.62;
-  float thinLine = smoothstep(0.048, 0.008, abs(fx - xOff));
-  float streakLen = smoothstep(0.02, 0.22, fy) * smoothstep(0.76, 0.24, fy);
-  return thinLine * streakLen * mix(0.45, 1.0, fract(cellRnd * 9.7));
+  float xOff = (cellRnd - 0.5) * 0.64;
+  float halfThick = mix(0.022, 0.058, fract(cellRnd * 17.3)) * widthScale;
+  float thinLine = smoothstep(halfThick, halfThick * 0.16, abs(fx - xOff));
+  float streakLen = smoothstep(0.03, 0.24, fy) * smoothstep(0.84, 0.22, fy);
+  return thinLine * streakLen * mix(0.40, 1.0, fract(cellRnd * 9.7));
 }
 
 void main() {
@@ -663,49 +809,113 @@ void main() {
   float rimNorm;
   vec2 pRay = computePortalRayCoord(rayDir, glassP, rimNorm);
 
-  const vec3 C_NIGHT_TOP = vec3(0.006, 0.011, 0.013);
-  const vec3 C_VALLEY_MIST = vec3(0.019, 0.032, 0.033);
+  const vec3 C_NIGHT_TOP = vec3(0.006, 0.013, 0.013);
+  const vec3 C_MIST_CANOPY = vec3(0.021, 0.039, 0.037);
   float skyGrad = clamp((pRay.y + 0.30) / 0.72, 0.0, 1.0);
-  vec3 col = mix(C_VALLEY_MIST, C_NIGHT_TOP, smoothstep(0.0, 1.0, skyGrad));
+  vec3 col = mix(C_MIST_CANOPY, C_NIGHT_TOP, smoothstep(0.0, 1.0, skyGrad));
 
-  // Layer 1: Far misty spruce ridge
-  float r1 = 0.07 + 0.07 * (noise2D(vec2(pRay.x * 2.4 + 3.1, 1.4)) - 0.5);
-  col = mix(col, vec3(0.012, 0.021, 0.022), smoothstep(r1 + 0.016, r1 - 0.016, pRay.y) * 0.86);
+  // Soft diffused volumetric rain-curtain shafts filtering down through upper forest canopy
+  float curtainAxis = pRay.x * 0.97 + pRay.y * 0.22;
+  float rainVeil =
+    0.5 +
+    0.32 * cos(curtainAxis * 11.0 + sin(theta) * 0.9) +
+    0.18 * cos(curtainAxis * 21.0 - cos(2.0 * theta) * 0.7 + 1.4);
+  float veilMask = smoothstep(-0.22, 0.36, pRay.y) * (0.35 + 0.65 * weather);
+  col += vec3(0.012, 0.024, 0.022) * pow(clamp(rainVeil, 0.0, 1.0), 1.8) * veilMask;
 
-  // Drifting periodic valley mist ribbon
+  // Depth 1 (Far): Misty mountain ridge + distant vertical silver-fir trunks veiled in fog
+  float r1 = 0.085 + 0.065 * (noise2D(vec2(pRay.x * 2.4 + 3.1, 1.4)) - 0.5);
+  col = mix(col, vec3(0.012, 0.023, 0.022), smoothstep(r1 + 0.018, r1 - 0.018, pRay.y) * 0.84);
+
+  vec2 farTrunks = evalMistyForestTrunks(pRay, 19.0, 1.7, -0.14, 0.30, 0.32, 0.0);
+  if (farTrunks.x > 0.001) {
+    vec3 farBark = vec3(0.010, 0.020, 0.019) + vec3(0.006, 0.012, 0.011) * max(0.0, -farTrunks.y);
+    col = mix(col, farBark, farTrunks.x * 0.52);
+  }
+
+  // Drifting periodic mid-valley rain mist ribbon
   float fogFlow = fbmPeriodicX(vec2(pRay.x * 2.8 + phase * 6.0, pRay.y * 4.5), 6.0, theta);
-  float fogBand = exp(-pow((pRay.y + 0.01) / 0.072, 2.0)) * fogFlow;
-  col += vec3(0.017, 0.028, 0.029) * fogBand * (0.50 + 0.60 * weather);
+  float fogBand = exp(-pow((pRay.y + 0.01) / 0.082, 2.0)) * fogFlow;
+  col += vec3(0.018, 0.032, 0.030) * fogBand * (0.52 + 0.62 * weather);
 
-  // Layer 2: Natural multi-octave organic silver-fir canopy ridge (zero artificial sawtooth triangles!)
+  // Depth 2 (Mid): Lush organic forest understory + mid-depth wet tree trunks
   float firTufts =
-    0.048 * (noise2D(vec2(pRay.x * 5.2 + 9.2, 5.1)) - 0.5) +
-    0.026 * (noise2D(vec2(pRay.x * 19.0 + 3.7, 8.4)) - 0.5) +
-    0.013 * (noise2D(vec2(pRay.x * 46.0 + 1.3, 4.2)) - 0.5);
-  float r2 = 0.005 + firTufts;
-  col = mix(col, vec3(0.006, 0.013, 0.013), smoothstep(r2 + 0.007, r2 - 0.007, pRay.y) * 0.94);
+    0.046 * (noise2D(vec2(pRay.x * 5.2 + 9.2, 5.1)) - 0.5) +
+    0.025 * (noise2D(vec2(pRay.x * 19.0 + 3.7, 8.4)) - 0.5) +
+    0.012 * (noise2D(vec2(pRay.x * 46.0 + 1.3, 4.2)) - 0.5);
+  float r2 = 0.002 + firTufts;
+  col = mix(col, vec3(0.007, 0.016, 0.014), smoothstep(r2 + 0.008, r2 - 0.008, pRay.y) * 0.92);
 
-  // Sheltered stone hearth & warm 1600K-1850K campfire clearly framed in lower-right opening!
   vec2 emberCenter = vec2(0.14, -0.095);
+  vec2 pMid = mix(pRay, glassP * 1.12, 0.12);
   vec2 pNear = mix(pRay, glassP * 1.15, 0.25);
-
-  float rockNoise = (noise2D(pNear * 22.0 + 3.1) - 0.5) * 0.018;
-  float rockArch = emberCenter.y + 0.125 + rockNoise - 0.82 * pow(max(0.0, abs(pNear.x - emberCenter.x) - 0.035), 1.5);
-  float rockMask = smoothstep(rockArch + 0.010, rockArch - 0.010, pNear.y)
-    * smoothstep(0.27, 0.11, abs(pNear.x - emberCenter.x));
 
   float emberPulse = 0.80 + 0.12 * sin(theta * 2.0 + 0.4) + 0.08 * cos(theta * 5.0);
   vec3 C_EMBER_1600K = vec3(0.84, 0.20, 0.038);
   vec3 C_FLAME_1850K = vec3(1.18, 0.48, 0.105);
-  float rockBounce = exp(-length(pNear - (emberCenter + vec2(0.0, 0.032))) * 8.2) * emberPulse;
+  float rockBounce = exp(-length(pNear - (emberCenter + vec2(0.0, 0.032))) * 7.8) * emberPulse;
+
+  vec2 midTrunks = evalMistyForestTrunks(pMid, 10.5, 4.9, -0.18, 0.34, 0.36, 0.13);
+  if (midTrunks.x > 0.001) {
+    float toFireDir = sign(emberCenter.x - pMid.x);
+    float fireRim = clamp(midTrunks.y * toFireDir, 0.0, 1.0) * exp(-length(pMid - emberCenter) * 4.8);
+    float wetSkyGlint = (1.0 - abs(midTrunks.y)) * smoothstep(-0.08, 0.26, pMid.y);
+    vec3 midBark =
+      vec3(0.006, 0.012, 0.011) +
+      vec3(0.010, 0.020, 0.018) * wetSkyGlint * 0.55 +
+      C_EMBER_1600K * fireRim * emberPulse * 0.26;
+    col = mix(col, midBark, midTrunks.x * 0.84);
+  }
+
+  // Depth 3 (Near-Flanking): Large wet moss-bark trunks framing left/right forest clearing
+  vec2 nearTrunks = evalMistyForestTrunks(pNear, 5.2, 9.3, -0.26, 0.38, 0.40, 0.22);
+  if (nearTrunks.x > 0.001) {
+    float toFireNear = sign(emberCenter.x - pNear.x);
+    float barkFireRim = pow(clamp(nearTrunks.y * toFireNear, 0.0, 1.0), 1.6) * exp(-length(pNear - emberCenter) * 3.8);
+    float mossTex = noise2D(pNear * 48.0 + 2.1);
+    vec3 nearBark =
+      mix(vec3(0.004, 0.007, 0.006), vec3(0.007, 0.016, 0.011), smoothstep(0.45, 0.82, mossTex)) +
+      C_EMBER_1600K * barkFireRim * emberPulse * 0.34;
+    col = mix(col, nearBark, nearTrunks.x * 0.94);
+  }
+
+  // Damp mossy forest floor & periodic eave-drip puddle ripples
+  float groundMask = smoothstep(-0.085, -0.155, pNear.y);
+  if (groundMask > 0.001) {
+    float mossFloor = noise2D(vec2(pNear.x * 24.0, pNear.y * 52.0));
+    vec3 floorCol = mix(vec3(0.004, 0.009, 0.008), vec3(0.009, 0.019, 0.014), mossFloor);
+    floorCol += C_EMBER_1600K * rockBounce * 0.22;
+
+    float rippleAcc = 0.0;
+    for (int r = 0; r < 4; r++) {
+      float fr = float(r);
+      float cyc = 3.0 + mod(fr, 2.0);
+      float rt = fract(phase * cyc + hash11(fr * 19.7 + 1.4));
+      vec2 rCenter = vec2(-0.18 + fr * 0.075, -0.155 - 0.028 * hash11(fr * 7.3));
+      float rd = length((pNear - rCenter) * vec2(1.0, 3.6));
+      float maxR = 0.068 * rt;
+      float ring = exp(-pow((rd - maxR) / 0.0055, 2.0)) * (1.0 - rt) * smoothstep(0.0, 0.08, rt);
+      rippleAcc += ring;
+    }
+    vec3 rippleTint = vec3(0.055, 0.092, 0.086) + C_EMBER_1600K * rockBounce * 0.45 + uLampColor * uLampLevel * 0.14;
+    floorCol += rippleTint * rippleAcc * (0.35 + 0.65 * weather) * 0.65;
+    col = mix(col, floorCol, groundMask * 0.90);
+  }
+
+  // Sheltered stone hearth & warm 1600K-1850K campfire clearly framed in lower-right opening
+  float rockNoise = (noise2D(pNear * 22.0 + 3.1) - 0.5) * 0.018;
+  float rockArch = emberCenter.y + 0.125 + rockNoise - 0.82 * pow(max(0.0, abs(pNear.x - emberCenter.x) - 0.035), 1.5);
+  float rockMask =
+    smoothstep(rockArch + 0.010, rockArch - 0.010, pNear.y) *
+    smoothstep(0.27, 0.11, abs(pNear.x - emberCenter.x));
+
   col += C_EMBER_1600K * rockBounce * 0.18;
 
   if (rockMask > 0.001) {
-    vec3 rockCol = vec3(0.007, 0.008, 0.009) + C_EMBER_1600K * rockBounce * 0.36;
+    vec3 rockCol = vec3(0.007, 0.008, 0.008) + C_EMBER_1600K * rockBounce * 0.36;
     col = mix(col, rockCol, rockMask * 0.95);
   }
 
-  // Crisp glowing ember bed + crossed charred logs + 3 gentle breathing low flame tongues!
   vec2 relF = pNear - emberCenter;
   vec2 dEmber = relF / vec2(0.095, 0.025);
   float bedDist = length(dEmber);
@@ -722,7 +932,6 @@ void main() {
     col = mix(col, coalCol, bedMask);
   }
 
-  // Delicate low dancing hearth flame tongues rising right between the crossed logs (strictly 30s closed)
   if (relF.y > -0.005 && relF.y < 0.095 && abs(relF.x) < 0.085) {
     float fy = clamp(relF.y / 0.082, 0.0, 1.0);
     float sway1 = 0.012 * sin(theta * 4.0 + fy * 7.5);
@@ -734,28 +943,38 @@ void main() {
     col += flameTint * flameShape * emberPulse * 0.65;
   }
 
-  // 12 crisp rising ember sparks drifting smoothly beneath the rock arch
   for (int i = 0; i < 12; i++) {
     float fi = float(i);
-    float t = fract(phase * float(2 + (i % 3)) + hash11(fi * 17.3));
+    float cyc = 2.0 + mod(fi, 3.0);
+    float t = fract(phase * cyc + hash11(fi * 17.3));
     float fade = smoothstep(0.0, 0.14, t) * smoothstep(0.92, 0.25, t);
     vec2 sp = emberCenter + vec2((hash11(fi * 9.1) - 0.5) * 0.11 + 0.018 * sin(theta * 3.0 + fi), 0.01 + t * 0.13);
     float sd = length(pNear - sp);
     col += C_FLAME_1850K * smoothstep(0.0036, 0.0007, sd) * fade * emberPulse * 0.68;
   }
 
-  // Layer 3: Foreground swaying wet fir branches framing left/right sides
-  float sway = 0.007 * sin(theta * 2.0 + pNear.y * 4.0);
-  float sideBranch = smoothstep(0.28, 0.45, abs(pNear.x + sway) + pNear.y * 0.18 + (noise2D(pNear * 28.0) - 0.5) * 0.08);
-  col = mix(col, vec3(0.004, 0.007, 0.007), sideBranch * 0.68);
+  // Multi-speed, multi-thickness slanted rain curtains catching misty sky & 1600K hearth glow
+  float rainFar = evalFineForestRainLayer(pRay, phase, 84.0, 18.0, 0.14, 0.85, 1.3);
+  float rainMid = evalFineForestRainLayer(pMid + vec2(0.04, 0.02), phase, 48.0, 24.0, 0.17, 1.05, 4.7);
+  float rainNear = evalFineForestRainLayer(glassP * 1.15, phase, 24.0, 30.0, 0.20, 1.35, 9.1);
+  float rainVis = (rainFar * 0.42 + rainMid * 0.76 + rainNear * 1.02) * (0.28 + 0.72 * weather);
+  float fireRainScatter = exp(-length(pNear - (emberCenter + vec2(0.0, 0.05))) * 4.6) * emberPulse;
+  vec3 rainBacklight =
+    vec3(0.052, 0.086, 0.082) +
+    uLampColor * uLampLevel * 0.12 +
+    C_EMBER_1600K * fireRainScatter * 0.44;
+  col += rainBacklight * rainVis * 0.58;
 
-  // Crisp multi-depth falling fine rain filaments (far + mid + near)!
-  float rainFar = evalFineForestRainLayer(pRay, phase, 76.0, 16.0, 1.3);
-  float rainMid = evalFineForestRainLayer(pRay + vec2(0.04, 0.02), phase, 46.0, 24.0, 4.7);
-  float rainNear = evalFineForestRainLayer(glassP * 1.15, phase, 26.0, 32.0, 9.1);
-  float rainVis = (rainFar * 0.45 + rainMid * 0.75 + rainNear * 0.95) * (0.28 + 0.72 * weather);
-  vec3 rainBacklight = vec3(0.055, 0.084, 0.084) + uLampColor * uLampLevel * 0.11 + C_EMBER_1600K * rockBounce * 0.26;
-  col += rainBacklight * rainVis * 0.54;
+  // Foreground swaying wet fern fronds & fir needles framing lower-left & sides
+  float sway = 0.008 * sin(theta * 2.0 + pNear.y * 4.5);
+  float fernSerration = 0.032 * sin(pNear.y * 95.0 + abs(pNear.x) * 35.0);
+  float sideFoliage = smoothstep(
+    0.29,
+    0.45,
+    abs(pNear.x + sway) + pNear.y * 0.16 + fernSerration + (noise2D(pNear * 28.0) - 0.5) * 0.07
+  );
+  vec3 wetFernCol = vec3(0.004, 0.011, 0.009) + C_EMBER_1600K * rockBounce * 0.08;
+  col = mix(col, wetFernCol, sideFoliage * 0.74);
 
   // Overhanging canvas eave silhouette + glistening periodic water beads along drip edge
   float eaveY = uPortalHalfSize.y * 0.74 - 0.032 * cos(glassP.x * 4.2);
@@ -764,13 +983,14 @@ void main() {
 
   float beadCell = floor((glassP.x + 0.6) * 20.0);
   float beadLocalX = (fract((glassP.x + 0.6) * 20.0) - 0.5) / 20.0;
-  float beadGrow = fract(phase * float(2 + int(mod(abs(beadCell), 3.0))) + hash11(beadCell * 5.7));
+  float beadCyc = 2.0 + mod(abs(beadCell), 3.0);
+  float beadGrow = fract(phase * beadCyc + hash11(beadCell * 5.7));
   float beadR = 0.0058 * smoothstep(0.0, 0.72, beadGrow) * smoothstep(1.0, 0.86, beadGrow) * (0.4 + 0.6 * weather);
   float beadDropY = eaveY - beadR * 0.85 - smoothstep(0.84, 1.0, beadGrow) * 0.11;
   float dBead = length(vec2(beadLocalX, glassP.y - beadDropY));
   if (dBead < beadR) {
     float bRim = smoothstep(beadR * 0.25, beadR, dBead);
-    col += (vec3(0.10, 0.15, 0.15) + C_EMBER_1600K * 0.24 + uLampColor * uLampLevel * 0.32) * (0.40 + 0.60 * bRim);
+    col += (vec3(0.09, 0.15, 0.14) + C_EMBER_1600K * 0.26 + uLampColor * uLampLevel * 0.32) * (0.40 + 0.60 * bRim);
   }
 
   // Subtle fine dark mosquito-screen mesh weave

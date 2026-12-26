@@ -19,6 +19,7 @@ import {
   dbToGain,
   evaluateTimelineAt,
   gainToDb,
+  quinticSmoothstep,
   resolveNightTimeline
 } from '../curveMath';
 import { CampfireFarnellModule } from './modules/campfireFarnell';
@@ -55,11 +56,20 @@ import { HouseholderFdn4 } from './velvetFdnReverb';
 const CTRL_STEP_FRAMES = 64;
 const SCENE_XFADE_SEC = 0.150; // 150 ms cosine equal-power scene switch (fixes MAJOR-4)
 const LIMITER_LOOKAHEAD_SEC = 0.005; // 5 ms lookahead true-peak limiter (fixes MAJOR-3)
-const LIMITER_KNEE = 0.68;
+const LIMITER_KNEE = 0.78;
 const LIMITER_SOFT_CAP = 0.882;
 const LIMITER_TP_CEILING = 0.886; // -1.05 dBTP (strictly <= -1.0 dBTP = 0.89125)
 const ANTI_ERP_AMP = 0.0126; // -38.0 dBFS post-curve keep-alive anchor (fixes MAJOR-5)
 const OUTPUT_BUS_MAKEUP_GAIN = 3.35; // +10.5 dB nominal bus makeup to standard -14..-16 dBFS listening level
+
+/** Zero-allocation sub-bus soft-knee clipper: 100% linear below knee, prevents <160Hz limiter pumping. */
+function subBusSoftClip(x: number, knee: number, cap: number): number {
+  const ax = x >= 0 ? x : -x;
+  if (ax <= knee) return x;
+  const span = cap - knee;
+  const y = knee + span * fastTanh((ax - knee) / span);
+  return x >= 0 ? y : -y;
+}
 
 export const NATURE_TRACK_LIST: readonly NatureTrackId[] = [
   'rain-tent',
@@ -475,7 +485,7 @@ export class AbyssDspCore {
   private readonly occLp2L = new CytomicSvf();
   private readonly occLp2R = new CytomicSvf();
   private occGain = 1.0;
-  private lastOccCutoffHz = 6500;
+  private lastOccCutoffHz = 11000;
 
   // Layer 3: In-Core Shifted-Poisson Micro-Events & Morning 55-160 Hz Cognitive Camouflage
   private readonly microRng: FastRng;
@@ -617,10 +627,10 @@ export class AbyssDspCore {
     this.natDormantBits.fill(1);
 
     this.curtainSmoother = new OnePoleSmoother(0, 0.04, this.sr);
-    this.occLp1L.setLowpass(6500, INV_SQRT2, this.sr);
-    this.occLp1R.setLowpass(6500, INV_SQRT2, this.sr);
-    this.occLp2L.setLowpass(6500, INV_SQRT2, this.sr);
-    this.occLp2R.setLowpass(6500, INV_SQRT2, this.sr);
+    this.occLp1L.setLowpass(11000, INV_SQRT2, this.sr);
+    this.occLp1R.setLowpass(11000, INV_SQRT2, this.sr);
+    this.occLp2L.setLowpass(11000, INV_SQRT2, this.sr);
+    this.occLp2R.setLowpass(11000, INV_SQRT2, this.sr);
 
     this.microRng = new FastRng(seed ^ 0x4d494352);
     this.microCore = new PinkBrownCore(seed ^ 0x43414d4f, 128);
@@ -635,8 +645,8 @@ export class AbyssDspCore {
     this.dcAlpha = 1 - Math.exp((-TWO_PI * 7.0) / this.sr);
     this.curveGainSmoother = new OnePoleSmoother(dbToGain(this.config.fallAsleepDb), 0.06, this.sr);
     this.masterVolSmoother = new OnePoleSmoother(this.config.masterVolume, 0.05, this.sr);
-    this.isoShelfL.setHighShelf(2500, 0, this.sr);
-    this.isoShelfR.setHighShelf(2500, 0, this.sr);
+    this.isoShelfL.setHighShelf(2800, 0, this.sr);
+    this.isoShelfR.setHighShelf(2800, 0, this.sr);
 
     this.erpEps1 = 2 * Math.sin((Math.PI * 41.5) / this.sr);
     this.erpEps2 = 2 * Math.sin((Math.PI * 44.5) / this.sr);
@@ -661,8 +671,8 @@ export class AbyssDspCore {
   }
 
   private configureHardwareSubAndWidth(hw: HardwareProfile): void {
-    const loHz = hw === 'ipad-speakers' ? 78 : hw === 'desktop-speakers' ? 42 : 38;
-    const hiHz = hw === 'ipad-speakers' ? 235 : hw === 'desktop-speakers' ? 155 : 160;
+    const loHz = hw === 'ipad-speakers' ? 76 : hw === 'desktop-speakers' ? 42 : 38;
+    const hiHz = hw === 'ipad-speakers' ? 195 : hw === 'desktop-speakers' ? 155 : 160;
     this.subHp1.setHighpass(loHz, INV_SQRT2, this.sr);
     this.subHp2.setHighpass(loHz, INV_SQRT2, this.sr);
     this.subLp1.setLowpass(hiHz, INV_SQRT2, this.sr);
@@ -677,8 +687,8 @@ export class AbyssDspCore {
       this.subDroneEps[k] = 2 * Math.sin((Math.PI * drones[k]) / this.sr);
     }
 
-    this.stereoWidth = hw === 'headphones' ? 1.0 : hw === 'desktop-speakers' ? 0.56 : 0.40;
-    this.satMix = hw === 'ipad-speakers' ? 0.45 : hw === 'desktop-speakers' ? 0.26 : 0.08;
+    this.stereoWidth = hw === 'headphones' ? 1.0 : hw === 'desktop-speakers' ? 0.56 : 0.44;
+    this.satMix = hw === 'ipad-speakers' ? 0.24 : hw === 'desktop-speakers' ? 0.18 : 0.08;
   }
 
   private configurePeqFilters(): void {
@@ -962,9 +972,9 @@ export class AbyssDspCore {
   }
 
   private refreshOcclusionFilters(c: number): void {
-    // Smooth exponential sweep: 6500 Hz (open) -> 1500 Hz (closed) + -4.5 dB attenuation
-    const cutoff = 6500 * Math.pow(1500 / 6500, c);
-    if (Math.abs(cutoff - this.lastOccCutoffHz) > 4.0) {
+    // Smooth exponential sweep: 11000 Hz (open window, transparent air) -> 1550 Hz (closed) + -4.5 dB
+    const cutoff = 11000 * Math.pow(1550 / 11000, c);
+    if (Math.abs(cutoff - this.lastOccCutoffHz) > 8.0) {
       this.lastOccCutoffHz = cutoff;
       this.occLp1L.setLowpass(cutoff, INV_SQRT2, this.sr);
       this.occLp1R.setLowpass(cutoff, INV_SQRT2, this.sr);
@@ -1031,12 +1041,14 @@ export class AbyssDspCore {
         : this.sleepBank.currentScene;
     const baseSubProfile =
       activePodForSub === 'abyss'
-        ? 0.62
+        ? 0.56
         : activePodForSub === 'space'
-          ? 0.44
+          ? 0.36
           : activePodForSub === 'train'
-            ? 0.36
-            : 0.78;
+            ? 0.25
+            : 0.32;
+    const shieldCeiling =
+      activePodForSub === 'train' ? 0.80 : activePodForSub === 'tent' ? 0.88 : 0.94;
     const shieldBoost01 =
       this.auditionScene !== null
         ? 0
@@ -1045,7 +1057,7 @@ export class AbyssDspCore {
           : ev.stage === 'ramp'
             ? ev.stageProgress01
             : 0;
-    const subScaleTarget = baseSubProfile + (0.96 - baseSubProfile) * shieldBoost01;
+    const subScaleTarget = baseSubProfile + (shieldCeiling - baseSubProfile) * shieldBoost01;
     if (snap) this.subSceneScaleSmoother.snap(subScaleTarget);
     else this.subSceneScaleSmoother.setTarget(subScaleTarget);
 
@@ -1059,11 +1071,11 @@ export class AbyssDspCore {
       this.morphSmoother.setTarget(effectiveMorph);
     }
 
-    // ISO 226 dynamic HighShelf @ 2500 Hz
+    // ISO 226 dynamic HighShelf @ 2800 Hz
     if (snap || Math.abs(ev.highShelfDb - this.lastIsoShelfDb) > 0.03) {
       this.lastIsoShelfDb = ev.highShelfDb;
-      this.isoShelfL.setHighShelf(2500, ev.highShelfDb, this.sr);
-      this.isoShelfR.setHighShelf(2500, ev.highShelfDb, this.sr);
+      this.isoShelfL.setHighShelf(2800, ev.highShelfDb, this.sr);
+      this.isoShelfR.setHighShelf(2800, ev.highShelfDb, this.sr);
     }
 
     // Bottom-Up crossfade SVF cutoffs (update only when changed)
@@ -1096,39 +1108,41 @@ export class AbyssDspCore {
     // Advance 4-layer coprime MacroWeatherState (9.7s / 43.3s / 197.9s / 761.3s)
     this.macroWeather.stepControl(dtSec, this.weatherIntensity);
 
+    // Continuous C2 sleep-protection envelope (0 = crisp awake/early fall-asleep, 1 = deep-sleep velvet,
+    // 0.75 = REM-safe morning shield; eliminates ramp->shield brightening jump and boolean campfire step)
     const stage: SleepStage = ev.stage;
-    const isProtectedStage =
-      stage === 'deep-sleep' || stage === 'ramp' || stage === 'shield' || stage === 'alarm';
-    const deepFactor01 =
-      stage === 'deep-sleep'
-        ? 1.0
-        : stage === 'ramp'
-          ? 1.0 - ev.stageProgress01 * 0.5
-          : stage === 'fall-asleep'
-            ? ev.stageProgress01
-            : 0.35;
+    const sleepProtect01 =
+      stage === 'idle'
+        ? 0.0
+        : stage === 'fall-asleep'
+          ? quinticSmoothstep(clamp((ev.stageProgress01 - 0.35) / 0.65, 0, 1))
+          : stage === 'deep-sleep'
+            ? 1.0
+            : stage === 'ramp'
+              ? 1.0 - 0.25 * quinticSmoothstep(ev.stageProgress01)
+              : 0.75;
 
     // Update active Pod Scene banks
-    this.sleepBank.updateControl(dtSec, this.macroWeather, deepFactor01);
+    this.sleepBank.updateControl(dtSec, this.macroWeather, sleepProtect01);
     if (
       this.shieldBank.currentScene !== this.sleepBank.currentScene ||
       effectiveMorph > 0.001 ||
       this.shieldBank.isCrossfading
     ) {
-      this.shieldBank.updateControl(dtSec, this.macroWeather, deepFactor01);
+      this.shieldBank.updateControl(dtSec, this.macroWeather, sleepProtect01);
     }
 
     // Update active Nature modules (skip dormant tracks for 0 CPU cost)
     this.refreshActiveNatureMask();
     const mask = this.activeNatureMask;
-    if (mask & 1) this.natRainTent.updateControl(dtSec, this.macroWeather, deepFactor01);
-    if (mask & 2) this.natRainWindow.updateControl(dtSec, this.macroWeather, deepFactor01);
-    if (mask & 4) this.natRainForest.updateControl(dtSec, this.macroWeather, deepFactor01);
-    if (mask & 8) this.natCampfire.updateControl(dtSec, isProtectedStage);
-    if (mask & 16) this.natWind.updateControl(dtSec, this.macroWeather);
-    if (mask & 32) this.natTrain.updateControl(dtSec, deepFactor01);
-    if (mask & 64) this.natStream.updateControl(dtSec, deepFactor01);
-    if (mask & 256) this.natChime.updateControl(this.macroWeather, deepFactor01);
+    if (mask & 1) this.natRainTent.updateControl(dtSec, this.macroWeather, sleepProtect01);
+    if (mask & 2) this.natRainWindow.updateControl(dtSec, this.macroWeather, sleepProtect01);
+    if (mask & 4) this.natRainForest.updateControl(dtSec, this.macroWeather, sleepProtect01);
+    if (mask & 8) this.natCampfire.updateControl(dtSec, sleepProtect01);
+    if (mask & 16) this.natWind.updateControl(dtSec, this.macroWeather, sleepProtect01);
+    if (mask & 32) this.natTrain.updateControl(dtSec, sleepProtect01);
+    if (mask & 64) this.natStream.updateControl(dtSec, sleepProtect01);
+    if (mask & 256) this.natChime.updateControl(this.macroWeather, sleepProtect01);
 
     // Smoothly morph Householder 4x4 FDN Reverb RT60 & damping (only recompute exp/pow when changed)
     const revMorph = effectiveMorph;
@@ -1238,7 +1252,7 @@ export class AbyssDspCore {
     }
 
     const noiseSub =
-      (pA + pB) * 0.24 + (this.subCoreA.brown + this.subCoreB.brown) * 0.44 + droneSum * 0.095;
+      (pA + pB) * 0.24 + (this.subCoreA.brown + this.subCoreB.brown) * 0.44 + droneSum * 0.065;
     const filtered = this.subLp2.process(
       this.subLp1.process(this.subHp2.process(this.subHp1.process(noiseSub)))
     );
@@ -1498,12 +1512,20 @@ export class AbyssDspCore {
         }
       }
 
-      // 4. Physical Curtain / Shutter Acoustic Occlusion (6500 -> 1500 Hz LPF & -4.5 dB on exterior bus)
+      // 4. Physical Curtain / Shutter Acoustic Occlusion (11000 -> 1550 Hz LPF & -4.5 dB on exterior bus)
       // Strictly preserves Layer 1 <160 Hz anti-footstep sub-bed and indoor structural rumble!
-      const rawExtL = podExtL + natExtL * orgMix + this.partMainLR[0] * orgMix;
-      const rawExtR = podExtR + natExtR * orgMix + this.partMainLR[1] * orgMix;
-      const occExtL = this.occLp2L.process(this.occLp1L.process(rawExtL)) * this.occGain;
-      const occExtR = this.occLp2R.process(this.occLp1R.process(rawExtR)) * this.occGain;
+      // Soft-shoulder clip on particle main bus protects <160 Hz sub-bed from high-kurtosis transient pumping.
+      const safePartL = subBusSoftClip(this.partMainLR[0], 0.24, 0.38);
+      const safePartR = subBusSoftClip(this.partMainLR[1], 0.24, 0.38);
+      const rawExtL = podExtL + natExtL * orgMix + safePartL * orgMix;
+      const rawExtR = podExtR + natExtR * orgMix + safePartR * orgMix;
+      const bypassOcc = this.curtainSmoother.current < 0.0005 && this.curtainSmoother.target === 0;
+      const occExtL = bypassOcc
+        ? rawExtL
+        : this.occLp2L.process(this.occLp1L.process(rawExtL)) * this.occGain;
+      const occExtR = bypassOcc
+        ? rawExtR
+        : this.occLp2R.process(this.occLp1R.process(rawExtR)) * this.occGain;
 
       // Optional BYO external custom stem input
       const byoL = extInL && i < extInL.length ? extInL[i] * orgMix : 0;
@@ -1517,45 +1539,24 @@ export class AbyssDspCore {
       // Optional Morning Pentatonic Wake Alarm
       this.wakeAlarm.step(this.alarmLR);
 
-      // 6. Layer 4: Pure-JS 4-Channel Householder FDN Velvet Reverb (excludes <160 Hz sub-bed!)
+      // 6. Layer 4: Pure-JS 4-Channel Householder FDN Velvet Reverb (excludes <225 Hz sub-bed!)
       const revSendL = occExtL + fireIntL * orgMix + microL * 0.65 + byoL + this.alarmLR[0] * 0.9;
       const revSendR = occExtR + fireIntR * orgMix + microR * 0.65 + byoR + this.alarmLR[1] * 0.9;
       this.reverbFdn.step(revSendL, revSendR, this.reverbWetLR);
 
-      const indoorSubMono = podSubMono + natSubMono * orgMix;
-      let mixL =
-        layer1Mono +
-        indoorSubMono +
-        occExtL +
-        fireIntL * orgMix +
-        byoL +
-        microL +
-        this.reverbWetLR[0] * revMix;
-      let mixR =
-        layer1Mono +
-        indoorSubMono +
-        occExtR +
-        fireIntR * orgMix +
-        byoR +
-        microR +
-        this.reverbWetLR[1] * revMix;
-
-      // Subtle hardware-matched even-harmonic warmth (DC-blocked)
+      // Sub-Exempt Dual-Bus Split (Red-Team F-01 fix):
+      // Branch A: Forced-mono <195 Hz anti-footstep shield + indoor structural sub (gets warm sat + room PEQ, 0 pumping!)
+      let subBus = layer1Mono + podSubMono + natSubMono * orgMix;
       if (this.satMix > 0.01) {
-        const sL = fastTanh(1.12 * mixL + 0.038 * mixL * mixL);
-        const sR = fastTanh(1.12 * mixR + 0.038 * mixR * mixR);
-        this.dcL += this.dcAlpha * (sL - this.dcL);
-        this.dcR += this.dcAlpha * (sR - this.dcR);
+        const sSub = fastTanh(1.12 * subBus + 0.038 * subBus * subBus);
+        this.dcL += this.dcAlpha * (sSub - this.dcL);
         if (Math.abs(this.dcL) < DENORMAL_EPS) this.dcL = 0;
-        if (Math.abs(this.dcR) < DENORMAL_EPS) this.dcR = 0;
-        mixL = mixL * (1 - this.satMix) + (sL - this.dcL) * this.satMix;
-        mixR = mixR * (1 - this.satMix) + (sR - this.dcR) * this.satMix;
+        subBus = subBus * (1 - this.satMix) + (sSub - this.dcL) * this.satMix;
       }
 
-      // 7. 4-Stage Quintic S-Curve Gain -> ISO 226 Dynamic HighShelf @ 2500 Hz
       const cGain = this.curveGainSmoother.step() * OUTPUT_BUS_MAKEUP_GAIN;
-      mixL = this.isoShelfL.process(mixL * cGain);
-      mixR = this.isoShelfR.process(mixR * cGain);
+      let subCalL = subBus * cGain;
+      let subCalR = subCalL;
 
       // Optional Room Standing-Wave Sine Sweep (routed BEFORE 3-Band PEQ for room calibration)
       const swGain = this.sweepGainSmoother.step();
@@ -1566,15 +1567,24 @@ export class AbyssDspCore {
         this.sweepSin = sNext;
         this.sweepCos = cNext;
         const swSample = sNext * swGain;
-        mixL += swSample;
-        mixR += swSample;
+        subCalL += swSample;
+        subCalR += swSample;
       }
 
-      // 8. 3-Band Standing-Wave Room PEQ (Cytomic ZDF-SVF Bell filters)
+      // 8. 3-Band Standing-Wave Room PEQ (Cytomic ZDF-SVF Bell filters on low-frequency shield bus)
       for (let b = 0; b < 3; b++) {
-        mixL = this.peqSvfL[b].process(mixL);
-        mixR = this.peqSvfR[b].process(mixR);
+        subCalL = this.peqSvfL[b].process(subCalL);
+        subCalR = this.peqSvfR[b].process(subCalR);
       }
+
+      // Branch B: Wideband natural soundscape stereo texture bus (ISO 226 HighShelf + independent soft ceiling)
+      let texL = occExtL + fireIntL * orgMix + byoL + microL + this.reverbWetLR[0] * revMix;
+      let texR = occExtR + fireIntR * orgMix + byoR + microR + this.reverbWetLR[1] * revMix;
+      texL = subBusSoftClip(this.isoShelfL.process(texL * cGain), 0.48, 0.58);
+      texR = subBusSoftClip(this.isoShelfR.process(texR * cGain), 0.48, 0.58);
+
+      let mixL = subCalL + texL;
+      let mixR = subCalR + texR;
 
       // Offline boundary click-free fade-in / fade-out envelope
       let edgeEnv = 1.0;

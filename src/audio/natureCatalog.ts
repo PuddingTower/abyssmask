@@ -13,32 +13,32 @@ export const NATURE_TRACKS: NatureTrackMeta[] = [
   {
     id: 'rain-tent',
     name: '雨打帆布帐篷',
-    subtitle: '阻尼接触冲量雨滴 · 圆膜醇厚鼓振与微脉动雨幕',
+    subtitle: '多尺度散粒微雨滴 · 帆布圆膜弹振与 4.5kHz 自然雨幕',
     group: 'rain',
-    physicsModel: '2D Damped Circular Membrane (Pure Modal, Zero Bubble) + Soft Contact Impulse + <1820Hz Curtain',
-    freqRange: '94–1820 Hz',
+    physicsModel: 'Multi-Scale Poisson Shot-Noise + Circular Membrane Contact/Body + 4.5kHz Curtain',
+    freqRange: '158–4600 Hz',
     sleepSensitive: false,
-    realismScore: '95%'
+    realismScore: '97%'
   },
   {
     id: 'rain-window',
     name: '雨打木窗玻璃',
-    subtitle: '双层夹胶车窗柔叩 · 胡桃木框共鸣与低通雨幕',
+    subtitle: '车窗实录级清脆玻璃敲击 · 阵雨簇节奏与胡桃木腔共鸣',
     group: 'rain',
-    physicsModel: 'Laminated Double-Glaze Damped Tap (680–1420Hz) + Walnut Frame Resonance + <1660Hz Curtain',
-    freqRange: '135–1660 Hz',
+    physicsModel: 'Gust-Clustered Glass Contact Taps + Cohesive Cabin Cavity (ICC~0.75) + 2.8kHz Wash',
+    freqRange: '122–3350 Hz',
     sleepSensitive: false,
-    realismScore: '94%'
+    realismScore: '97%'
   },
   {
     id: 'rain-forest',
     name: '深林阔叶中雨',
-    subtitle: '湿润柔性叶面轻拍 · 树冠重滴与温润散射雨幕',
+    subtitle: '245/s 阔叶微雨拍击 · 丝滑宽频林雨空气幕与树冠重滴',
     group: 'rain',
-    physicsModel: 'Broadleaf Damped Modal Impact (Zero Bubble) + Canopy Heavy Drips + <2160Hz Curtain',
-    freqRange: '150–2160 Hz',
+    physicsModel: 'Marshall-Palmer Leaf Shot-Noise + Broadleaf Slaps + 4.8kHz Natural Forest Curtain',
+    freqRange: '235–5200 Hz',
     sleepSensitive: false,
-    realismScore: '93%'
+    realismScore: '97%'
   },
   {
     id: 'sleeper-train',
@@ -53,42 +53,42 @@ export const NATURE_TRACKS: NatureTrackMeta[] = [
   {
     id: 'campfire',
     name: '岩檐暖炉木柴',
-    subtitle: '热浮力羽流舔舐 · 熟睡自动关炉门压柔温润微裂',
+    subtitle: '热浮力火苗呼吸 · 干柴双极脆裂微簇与熟睡平滑关门',
     group: 'pod',
-    physicsModel: 'Farnell 3-Subsystem Buoyancy Plume + Warm Steam (<1350Hz) + Soft Modal Crackle',
-    freqRange: '45–1420 Hz',
+    physicsModel: 'Farnell Buoyancy Plume + 0.25ms Wood-Fiber Dipole Crackles (Hawkes) + C2 Sleep Door',
+    freqRange: '56–7800 Hz',
     sleepSensitive: true,
-    realismScore: '92%'
+    realismScore: '97%'
   },
   {
     id: 'blizzard-wind',
     name: '雪山卡门寒风',
-    subtitle: 'Strouhal 涡街风哨 · 220ms 扫掠与帆布动压闷振',
+    subtitle: '林海宽气感长叹呼啸 · 飞雪气刷与 1.4–3s 全景风阵扫掠',
     group: 'pod',
-    physicsModel: 'Dual-Scale O-U Gusts + 3-Branch Strouhal Vortex (Q<=7.2) + 220ms Advection Delay',
-    freqRange: '55–760 Hz',
+    physicsModel: '3-Scale Asymmetric Sigh Gusts + 200-1150Hz Canyon Formants + 6.8kHz Spindrift Brush',
+    freqRange: '96–6800 Hz',
     sleepSensitive: false,
-    realismScore: '92%'
+    realismScore: '96%'
   },
   {
     id: 'mountain-stream',
     name: '山涧溪流清响',
-    subtitle: '温润水涡湍流底床 · 短阻尼深水微腔轻滴',
+    subtitle: '清澈石滩涟漪水幕 · van den Doel 灵动微水泡簇',
     group: 'nature',
-    physicsModel: 'Drifting Eddy Turbulence Bands + Physically Damped Water Cavities (320–960Hz, tau<=8.8ms)',
-    freqRange: '140–1560 Hz',
+    physicsModel: 'Rippling Stone-Bed Turbulence (340-5200Hz) + 16-Slot Clustered Minnaert Micro-Bubbles',
+    freqRange: '330–5400 Hz',
     sleepSensitive: false,
-    realismScore: '93%'
+    realismScore: '96%'
   },
   {
     id: 'distant-thunder',
     name: '远方云后滚雷',
-    subtitle: '>4km 三瓣慢起音 (>=450ms) · 多径散射零炸雷',
+    subtitle: '>4km 三瓣慢起音 (>=480ms) · 420->60Hz 云层多径滚雷',
     group: 'nature',
-    physicsModel: 'Shifted-Poisson 3-Lobe Slow Envelope + 240->58Hz Absorption + 4x4 FDN Scatter',
-    freqRange: '42–240 Hz',
+    physicsModel: 'Shifted-Poisson 3-Lobe Slow Envelope + 420->60Hz Cloud Dispersion + 4x4 FDN Scatter',
+    freqRange: '40–420 Hz',
     sleepSensitive: false,
-    realismScore: '90%'
+    realismScore: '93%'
   },
   {
     id: 'pine-chime',
@@ -153,7 +153,7 @@ export const SOUND_PRESETS: SoundPreset[] = [
     signatureTags: ['25m 钢轨四拍', '夹胶窗柔雨', '木厢温润共鸣', '云后远雷'],
     sleepScene: 'train',
     shieldScene: 'train',
-    natureMix: { 'rain-window': 0.50, 'distant-thunder': 0.22 },
+    natureMix: { 'rain-window': 0.85, 'distant-thunder': 0.18 },
     defaultLampLevel: 0.52,
     defaultWeatherIntensity: 0.74
   },
@@ -179,7 +179,7 @@ export const SOUND_PRESETS: SoundPreset[] = [
     signatureTags: ['帆布鼓膜雨滴', '冷杉柔雨', '岩檐篝火', '紧致吸音近场'],
     sleepScene: 'tent',
     shieldScene: 'tent',
-    natureMix: { 'rain-forest': 0.42, campfire: 0.44, 'distant-thunder': 0.21 },
+    natureMix: { 'rain-forest': 0.54, campfire: 0.52, 'distant-thunder': 0.16 },
     defaultLampLevel: 0.50,
     defaultWeatherIntensity: 0.75
   }

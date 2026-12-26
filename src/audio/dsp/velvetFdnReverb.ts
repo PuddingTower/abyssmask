@@ -16,10 +16,10 @@ export interface ReverbScenePreset {
 }
 
 export const REVERB_SCENE_PRESETS: Record<PodSceneId, ReverbScenePreset> = {
-  abyss: { rt60Sec: 2.15, dampingHz: 1100, wetScale: 0.95 },
-  space: { rt60Sec: 1.15, dampingHz: 2950, wetScale: 0.94 },
-  tent: { rt60Sec: 0.48, dampingHz: 1850, wetScale: 0.72 },
-  train: { rt60Sec: 0.68, dampingHz: 2100, wetScale: 0.80 }
+  abyss: { rt60Sec: 1.95, dampingHz: 1500, wetScale: 0.84 },
+  space: { rt60Sec: 1.05, dampingHz: 3750, wetScale: 0.80 },
+  tent: { rt60Sec: 0.42, dampingHz: 3800, wetScale: 0.56 },
+  train: { rt60Sec: 0.56, dampingHz: 3400, wetScale: 0.62 }
 };
 
 // Base coprime prime delay lengths @ 48 kHz (~31.2ms, 41.6ms, 55.4ms, 72.3ms)
@@ -77,8 +77,8 @@ export class HouseholderFdn4 {
     this.sr = Math.max(8000, sr);
     const scale = this.sr / 48000;
 
-    this.preHpfL.setHighpass(185, INV_SQRT2, this.sr);
-    this.preHpfR.setHighpass(185, INV_SQRT2, this.sr);
+    this.preHpfL.setHighpass(225, INV_SQRT2, this.sr);
+    this.preHpfR.setHighpass(225, INV_SQRT2, this.sr);
 
     const apL1Len = nearestOddCoprime(113 * scale);
     const apL2Len = nearestOddCoprime(337 * scale);

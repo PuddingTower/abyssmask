@@ -102,9 +102,12 @@ export class SoaParticlePool {
   private readonly svfIc1: Float32Array;
   private readonly svfIc2: Float32Array;
 
-  // Equal-power stereo weights
+  // Equal-power stereo weights & zero-click voice-steal residual
   private readonly panL: Float32Array;
   private readonly panR: Float32Array;
+  private readonly lastSig: Float32Array;
+  private stealResL = 0;
+  private stealResR = 0;
 
   constructor(capacity = 64) {
     const cap = Math.max(8, Math.min(512, capacity | 0));
@@ -146,6 +149,7 @@ export class SoaParticlePool {
 
     this.panL = new Float32Array(cap);
     this.panR = new Float32Array(cap);
+    this.lastSig = new Float32Array(cap);
   }
 
   public clear(): void {
@@ -160,6 +164,9 @@ export class SoaParticlePool {
     this.excLpState.fill(0);
     this.svfIc1.fill(0);
     this.svfIc2.fill(0);
+    this.lastSig.fill(0);
+    this.stealResL = 0;
+    this.stealResR = 0;
   }
 
   public spawn(p: SpawnParticleParams): void {
@@ -186,6 +193,10 @@ export class SoaParticlePool {
         }
       }
       id = this.activeIdx[bestSlot];
+      // Bleed stolen voice's instantaneous sample smoothly (~0.6 ms) to eliminate digital pop
+      const stolenOut = this.lastSig[id] * this.env[id] * this.amp[id];
+      this.stealResL += stolenOut * this.panL[id];
+      this.stealResR += stolenOut * this.panR[id];
     }
 
     const sr = Math.max(8000, p.sr);
@@ -202,8 +213,10 @@ export class SoaParticlePool {
     this.mcSin[id] = 0;
     this.mcCos[id] = 1;
     this.mcEps[id] = eps0;
-    this.mcChirpStep[id] = (2 * Math.PI * clamp(p.chirpHzPerSec, -4000, 14000)) / (sr * sr);
+    // Allow authentic van den Doel short-tau bubble chirps (up to 180 kHz/s; Nyquist locked by eps <= 1.28)
+    this.mcChirpStep[id] = (2 * Math.PI * clamp(p.chirpHzPerSec, -20000, 180000)) / (sr * sr);
     this.mcChirpDecay[id] = Math.exp(-1 / Math.max(4.0, chirpTauSec * sr));
+    this.lastSig[id] = 0;
 
     // Envelope coefficients (computed once at spawn; zero Math.exp in stepSample)
     // For short impact modal strikes (toneMix < 0.05), keep attack <= 0.55 ms so slow attack
@@ -261,6 +274,16 @@ export class SoaParticlePool {
     outMainLR: Float32Array,
     outFireLR: Float32Array
   ): void {
+    if (this.stealResL !== 0 || this.stealResR !== 0) {
+      outMainLR[0] += this.stealResL;
+      outMainLR[1] += this.stealResR;
+      this.stealResL *= 0.92;
+      this.stealResR *= 0.92;
+      if (this.stealResL > -1e-7 && this.stealResL < 1e-7) this.stealResL = 0;
+      if (this.stealResR > -1e-7 && this.stealResR < 1e-7) this.stealResR = 0;
+    }
+
+    const reclaimFloor = this.activeCount > 44 ? 1e-7 : 1e-9;
     let i = 0;
     while (i < this.activeCount) {
       const id = this.activeIdx[i];
@@ -275,14 +298,15 @@ export class SoaParticlePool {
       const tAmp = target * peakAmp;
       const energy = eAmp * eAmp + tAmp * tAmp;
 
-      // Reclaim immediately when acoustic power < 1e-9 (-90 dBFS) to prevent denormals
-      if (energy < 1e-9) {
+      // Reclaim immediately when acoustic power < floor (-90 dBFS nominal, -70 dBFS under high load)
+      if (energy < reclaimFloor) {
         this.env[id] = 0;
         this.targetEnv[id] = 0;
         this.excEnv[id] = 0;
         this.excLpState[id] = 0;
         this.svfIc1[id] = 0;
         this.svfIc2[id] = 0;
+        this.lastSig[id] = 0;
         this.freeStack[this.freeTop++] = id;
         this.activeCount--;
         this.activeIdx[i] = this.activeIdx[this.activeCount];
@@ -353,6 +377,7 @@ export class SoaParticlePool {
         sig += sigSvf;
       }
 
+      this.lastSig[id] = sig;
       const outSample = sig * eAmp;
       if (this.busId[id] === PARTICLE_BUS.FIRE) {
         outFireLR[0] += outSample * this.panL[id];

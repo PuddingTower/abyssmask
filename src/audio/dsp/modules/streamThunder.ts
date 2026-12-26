@@ -1,7 +1,8 @@
 import {
   PARTICLE_BUS,
   PARTICLE_KIND,
-  type SoaParticlePool
+  type SoaParticlePool,
+  type SpawnParticleParams
 } from '../particlePool';
 import {
   AllpassStage,
@@ -16,12 +17,38 @@ import {
   QUARTER_PI
 } from '../primitives';
 
+const BUBBLE_SLOTS = 16;
+const BUBBLE_BINS = 24;
+const INV_255 = 1 / 255;
+
+const STREAM_EXP_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  STREAM_EXP_LUT[i] = -Math.log(1 - (i + 0.5) / 256);
+}
+
+function sampleStreamExp(rng: FastRng): number {
+  const u = rng.nextU32();
+  return STREAM_EXP_LUT[u & 255] * (0.88 + 0.24 * (((u >>> 8) & 255) * INV_255));
+}
+
+function fastPanL(pan: number): number {
+  const x = 0.5 * (1 - pan);
+  return x * (1.555 - 0.555 * x * x);
+}
+
+function fastPanR(pan: number): number {
+  const x = 0.5 * (1 + pan);
+  return x * (1.555 - 0.555 * x * x);
+}
+
 /**
- * Mountain Stream (`mountain-stream`):
- * - Warm rocky eddy turbulence bed (`pink * 0.46 + brown * 0.48`, rolled off <= 1150 Hz / 860 Hz deep)
- *   with two slowly drifting eddy bands (260-390 Hz & 480-720 Hz) through rock-cavity allpass diffusers.
- * - Sparse physically damped deep-water micro-cavity droplets (310-920 Hz, `tau = clamp(8.5/(pi*f0), 3.2..8.5 ms)`,
- *   saturated <= +5% chirp, `toneMix = 0.24`) — zero piercing xylophone/aquarium bubbles.
+ * Mountain Stream (`mountain-stream`) calibrated against Bilibili "自然音乐" mountain spring
+ * (`BV1gz4y1e7eu`: Centroid ~2176 Hz, R85 ~3428 Hz, R95 ~5982 Hz, Kurt ~22, ICC_Mid ~0.75):
+ * - Wideband rippling water-over-stones bed (340-5200 Hz, 6-14 Hz liquid eddy modulation, zero sub mud).
+ * - In-module 16-slot Zero-GC van den Doel chirping Minnaert micro-bubble bank (30-56 clustered bubbles/sec,
+ *   640-3100 Hz, 2.0-6.8 ms decay, natural +13% upward pitch chirp, zero xylophone tonality) +
+ *   crisp stone-splashlet bursts via SoaParticlePool.
+ * - Smooth sleep-protection HF softening (`5200 -> 2850 Hz` & reduced splash crest during deep sleep).
  */
 export class MountainStreamModule {
   private readonly sr: number;
@@ -29,85 +56,171 @@ export class MountainStreamModule {
   private readonly waterL: PinkBrownCore;
   private readonly waterR: PinkBrownCore;
   private readonly flowOu: OuDrift;
-  private readonly eddyOuA: OuDrift;
-  private readonly eddyOuB: OuDrift;
+  private readonly eddyOu: OuDrift;
 
+  private readonly ripLpL = new CytomicSvf();
+  private readonly ripLpR = new CytomicSvf();
   private readonly bedHpL = new CytomicSvf();
   private readonly bedHpR = new CytomicSvf();
   private readonly bedBpL = new CytomicSvf();
   private readonly bedBpR = new CytomicSvf();
-  private readonly eddyBpL = new CytomicSvf();
-  private readonly eddyBpR = new CytomicSvf();
-  private readonly bedLp1L = new CytomicSvf();
-  private readonly bedLp1R = new CytomicSvf();
-  private readonly bedLp2L = new CytomicSvf();
-  private readonly bedLp2R = new CytomicSvf();
+  private readonly bedLpL = new CytomicSvf();
+  private readonly bedLpR = new CytomicSvf();
+
+  // Crisp water-over-pebble splash micro-shaper (boosts authentic liquid sparkle & kurtosis)
+  private readonly splashBpL = new CytomicSvf();
+  private readonly splashBpR = new CytomicSvf();
+  private splashEnvL = 0;
+  private splashEnvR = 0;
+  private readonly splashDecay: number;
 
   private readonly rockApL: AllpassStage;
   private readonly rockApR: AllpassStage;
 
-  private bubbleCountdownSamples = 1800;
+  // Precomputed 24-bin van den Doel bubble tables (zero Math.sin/exp in step())
+  private readonly binEps = new Float32Array(BUBBLE_BINS);
+  private readonly binChirp = new Float32Array(BUBBLE_BINS);
+  private readonly binDecay = new Float32Array(BUBBLE_BINS);
+
+  // 16-slot Zero-GC in-module Minnaert chirping bubble bank
+  private readonly bAct = new Uint8Array(BUBBLE_SLOTS);
+  private readonly bSin = new Float32Array(BUBBLE_SLOTS);
+  private readonly bCos = new Float32Array(BUBBLE_SLOTS);
+  private readonly bEps = new Float32Array(BUBBLE_SLOTS);
+  private readonly bChirp = new Float32Array(BUBBLE_SLOTS);
+  private readonly bEnv = new Float32Array(BUBBLE_SLOTS);
+  private readonly bDec = new Float32Array(BUBBLE_SLOTS);
+  private readonly bAmp = new Float32Array(BUBBLE_SLOTS);
+  private readonly bPanL = new Float32Array(BUBBLE_SLOTS);
+  private readonly bPanR = new Float32Array(BUBBLE_SLOTS);
+  private nextBubbleSlot = 0;
+
+  private readonly spawnDesc: SpawnParticleParams;
+  private bubbleCountdown = 600;
+  private splashCountdown = 2400;
+  private clusterRem = 0;
   private flowMod = 1.0;
   private deepSoftFactor = 0;
+  private lastAppliedDeep = -1;
 
   constructor(sr = 48000, seed = 0x5354524d) {
     this.sr = Math.max(8000, sr);
     this.rng = new FastRng(seed);
     this.waterL = new PinkBrownCore(seed ^ 0x22446688);
     this.waterR = new PinkBrownCore(seed ^ 0x88664422);
-    this.flowOu = new OuDrift(seed ^ 0x1357, 0, 9.2, 0.30, -1, 1);
-    this.eddyOuA = new OuDrift(seed ^ 0x2468, 325, 11.4, 34, 260, 390);
-    this.eddyOuB = new OuDrift(seed ^ 0x3579, 595, 14.8, 56, 480, 720);
+    this.flowOu = new OuDrift(seed ^ 0x1357, 0, 7.8, 0.34, -1, 1);
+    this.eddyOu = new OuDrift(seed ^ 0x2468, 1520, 10.5, 220, 1180, 1920);
 
-    this.bedHpL.setHighpass(140, 0.66, this.sr);
-    this.bedHpR.setHighpass(145, 0.66, this.sr);
-    this.bedBpL.setBandpassNorm(325, 0.95, this.sr);
-    this.bedBpR.setBandpassNorm(340, 0.95, this.sr);
-    this.eddyBpL.setBandpassNorm(590, 0.92, this.sr);
-    this.eddyBpR.setBandpassNorm(618, 0.92, this.sr);
-    this.bedLp1L.setLowpass(1560, INV_SQRT2, this.sr);
-    this.bedLp1R.setLowpass(1580, INV_SQRT2, this.sr);
-    this.bedLp2L.setLowpass(1640, 0.64, this.sr);
-    this.bedLp2R.setLowpass(1660, 0.64, this.sr);
+    this.ripLpL.setLowpass(8.5, 0.70, this.sr);
+    this.ripLpR.setLowpass(10.2, 0.70, this.sr);
+    this.bedHpL.setHighpass(330, 0.66, this.sr);
+    this.bedHpR.setHighpass(348, 0.66, this.sr);
+    this.bedBpL.setBandpassNorm(1520, 0.74, this.sr);
+    this.bedBpR.setBandpassNorm(1610, 0.74, this.sr);
+    this.bedLpL.setLowpass(5250, 0.65, this.sr);
+    this.bedLpR.setLowpass(5450, 0.65, this.sr);
 
-    const apL = Math.round(0.0029 * this.sr);
-    const apR = Math.round(0.0047 * this.sr);
-    this.rockApL = new AllpassStage(apL + 8, apL, 0.44);
-    this.rockApR = new AllpassStage(apR + 8, apR, 0.44);
+    this.splashBpL.setBandpassNorm(2450, 0.92, this.sr);
+    this.splashBpR.setBandpassNorm(2620, 0.92, this.sr);
+    this.splashDecay = Math.exp(-1 / Math.max(4.0, 0.0022 * this.sr));
+
+    const apL = Math.round(0.0023 * this.sr);
+    const apR = Math.round(0.0039 * this.sr);
+    this.rockApL = new AllpassStage(apL + 8, apL, 0.38);
+    this.rockApR = new AllpassStage(apR + 8, apR, 0.38);
+
+    this.spawnDesc = {
+      kind: PARTICLE_KIND.MINNAERT_BUBBLE,
+      freqHz: 1100,
+      q: 3.2,
+      chirpHzPerSec: 32000,
+      chirpTauSec: 0.0038,
+      amp: 0.04,
+      attackSec: 0.0005,
+      decayTauSec: 0.0045,
+      toneMix: 0.22,
+      excDecaySec: 0.0016,
+      noiseLpAlpha: 0.64,
+      impulseKick: 0.26,
+      pan: 0,
+      busId: PARTICLE_BUS.MAIN,
+      sr: this.sr,
+      sleepSensitive: false
+    };
+
+    this.rebuildBubbleTables(0);
+  }
+
+  private rebuildBubbleTables(d: number): void {
+    this.lastAppliedDeep = d;
+    const fMin = 580 - 100 * d;
+    const fMax = 3050 - 1200 * d;
+    const logRatio = Math.log(fMax / fMin);
+    for (let b = 0; b < BUBBLE_BINS; b++) {
+      const frac = b / (BUBBLE_BINS - 1);
+      const f0 = fMin * Math.exp(logRatio * frac);
+      const tau = clamp(5.2 / (Math.PI * f0), 0.0019, 0.0066);
+      this.binEps[b] = 2 * Math.sin((Math.PI * f0) / this.sr);
+      // Authentic Minnaert +13% upward pitch chirp as bubble rises toward free surface
+      this.binChirp[b] = (2 * Math.PI * ((f0 * 0.13) / tau)) / (this.sr * this.sr);
+      this.binDecay[b] = Math.exp(-1 / Math.max(6.0, tau * this.sr));
+    }
+    const lpHz = 5250 - 2300 * d;
+    this.bedLpL.setLowpass(lpHz, 0.65, this.sr);
+    this.bedLpR.setLowpass(lpHz * 1.03, 0.65, this.sr);
   }
 
   public reset(): void {
+    this.ripLpL.reset();
+    this.ripLpR.reset();
     this.bedHpL.reset();
     this.bedHpR.reset();
     this.bedBpL.reset();
     this.bedBpR.reset();
-    this.eddyBpL.reset();
-    this.eddyBpR.reset();
-    this.bedLp1L.reset();
-    this.bedLp1R.reset();
-    this.bedLp2L.reset();
-    this.bedLp2R.reset();
+    this.bedLpL.reset();
+    this.bedLpR.reset();
+    this.splashBpL.reset();
+    this.splashBpR.reset();
     this.rockApL.reset();
     this.rockApR.reset();
+    this.bAct.fill(0);
+    this.bEnv.fill(0);
+    this.splashEnvL = 0;
+    this.splashEnvR = 0;
   }
 
   public updateControl(dtSec: number, deepSleepFactor01: number): void {
     const fl = this.flowOu.step(dtSec);
-    const fA = this.eddyOuA.step(dtSec);
-    const fB = this.eddyOuB.step(dtSec);
+    const fEddy = this.eddyOu.step(dtSec);
     this.deepSoftFactor = clamp(deepSleepFactor01, 0, 1);
-    this.flowMod = clamp(1.0 + 0.20 * fl, 0.72, 1.28);
+    this.flowMod = clamp(1.0 + 0.22 * fl, 0.72, 1.32);
 
-    this.bedBpL.setBandpassNorm(fA * 0.98, 0.95, this.sr);
-    this.bedBpR.setBandpassNorm(fA * 1.02, 0.95, this.sr);
-    this.eddyBpL.setBandpassNorm(fB * 0.97, 0.92, this.sr);
-    this.eddyBpR.setBandpassNorm(fB * 1.03, 0.92, this.sr);
+    this.bedBpL.setBandpassNorm(fEddy * 0.97, 0.74, this.sr);
+    this.bedBpR.setBandpassNorm(fEddy * 1.03, 0.74, this.sr);
 
-    const lpHz = 1560 - 360 * this.deepSoftFactor;
-    this.bedLp1L.setLowpass(lpHz, INV_SQRT2, this.sr);
-    this.bedLp1R.setLowpass(lpHz, INV_SQRT2, this.sr);
-    this.bedLp2L.setLowpass(lpHz * 1.06, 0.64, this.sr);
-    this.bedLp2R.setLowpass(lpHz * 1.06, 0.64, this.sr);
+    if (Math.abs(this.deepSoftFactor - this.lastAppliedDeep) > 0.015) {
+      this.rebuildBubbleTables(this.deepSoftFactor);
+    }
+  }
+
+  private spawnMicroBubble(weight: number): void {
+    const id = this.nextBubbleSlot;
+    this.nextBubbleSlot = (this.nextBubbleSlot + 1) & (BUBBLE_SLOTS - 1);
+    const u = this.rng.next01();
+    const bin = Math.min(BUBBLE_BINS - 1, Math.floor(u * u * BUBBLE_BINS));
+    this.bSin[id] = 0;
+    this.bCos[id] = 1;
+    this.bEps[id] = this.binEps[bin];
+    this.bChirp[id] = this.binChirp[bin];
+    this.bEnv[id] = 1.0;
+    this.bDec[id] = this.binDecay[bin];
+    const soft = 1 - 0.42 * this.deepSoftFactor;
+    this.bAmp[id] =
+      (0.036 + 0.092 * (1 - u) * (1 - u)) * this.rng.nextRange(0.55, 1.25) * weight * soft;
+    const pan = this.rng.nextRange(-0.52, 0.52);
+    this.bPanL[id] = fastPanL(pan);
+    this.bPanR[id] = fastPanR(pan);
+    this.bAct[id] = 1;
   }
 
   public step(
@@ -122,64 +235,110 @@ export class MountainStreamModule {
       return;
     }
 
-    // Sparse physically damped deep-water micro-cavity droplets (320-960 Hz, <= +5% chirp)
-    if (--this.bubbleCountdownSamples <= 0) {
-      const u = this.rng.next01();
-      const maxHz = 960 - 160 * this.deepSoftFactor;
-      const f0 = clamp(320 + (maxHz - 320) * Math.pow(u, 1.35), 320, 960);
-      const durTau = clamp(8.5 / (Math.PI * f0), 0.0035, 0.0088);
-      const chirpTauSec = 0.0045;
-      const chirpHzPerSec = (f0 * 0.05) / chirpTauSec;
-
-      pool.spawn({
-        kind: PARTICLE_KIND.MINNAERT_BUBBLE,
-        freqHz: f0,
-        q: 2.8,
-        chirpHzPerSec,
-        chirpTauSec,
-        amp: (0.022 + 0.016 * (1 - u)) * weight * (1 - 0.25 * this.deepSoftFactor),
-        attackSec: 0.0008,
-        decayTauSec: durTau,
-        toneMix: 0.32,
-        excDecaySec: 0.0024,
-        noiseLpAlpha: 0.26,
-        impulseKick: 0.18,
-        pan: this.rng.nextRange(-0.62, 0.62),
-        busId: PARTICLE_BUS.MAIN,
-        sr: this.sr
-      });
-
-      const rateHz = 6.0 * this.flowMod * (1 - 0.42 * this.deepSoftFactor);
-      const dt = this.rng.nextShiftedPoisson(0.28 / rateHz, 0.72 / rateHz);
-      this.bubbleCountdownSamples = Math.max(48, Math.floor(dt * this.sr));
+    // 1. Clustered van den Doel chirping micro-bubbles (organic ~36-52 bubbles/sec, zero pool load!)
+    if (--this.bubbleCountdown <= 0) {
+      this.spawnMicroBubble(weight);
+      if (this.clusterRem > 0) {
+        this.clusterRem--;
+        this.bubbleCountdown = Math.max(18, Math.floor(this.rng.nextRange(0.003, 0.011) * this.sr));
+      } else {
+        if (this.rng.next01() < 0.42) {
+          this.clusterRem = 1 + (this.rng.nextU32() % 3);
+        }
+        const rate = 38.0 * this.flowMod * (1 - 0.35 * this.deepSoftFactor);
+        const dt = (0.18 + 0.82 * sampleStreamExp(this.rng)) / Math.max(8, rate);
+        this.bubbleCountdown = Math.max(24, (dt * this.sr) | 0);
+      }
     }
 
-    // Layered warm turbulent brook underbed + dual drifting eddy bands + rock cavity diffusion
+    // 2. Crisp water-over-stone splashlet bursts (drives sparkling Kurt ~12-22 like real stream)
+    if (--this.splashCountdown <= 0) {
+      const pan = this.rng.nextRange(-0.48, 0.48);
+      const spAmp = (0.18 + 0.52 * this.rng.next01() * this.rng.next01()) * (1 - 0.48 * this.deepSoftFactor);
+      this.splashEnvL = Math.min(1.4, this.splashEnvL + spAmp * fastPanL(pan));
+      this.splashEnvR = Math.min(1.4, this.splashEnvR + spAmp * fastPanR(pan));
+
+      // Occasional larger pebble-cavity glug via shared particlePool
+      if (this.rng.next01() < 0.32) {
+        const u = this.rng.next01();
+        const f0 = 620 + (1850 - 750 * this.deepSoftFactor) * u * u;
+        const d = this.spawnDesc;
+        d.freqHz = f0;
+        d.chirpHzPerSec = f0 * 0.14 / 0.0042;
+        d.chirpTauSec = 0.0042;
+        d.amp = (0.048 + 0.042 * (1 - u)) * weight * (1 - 0.40 * this.deepSoftFactor);
+        d.attackSec = 0.00045 + 0.0012 * this.deepSoftFactor;
+        d.decayTauSec = clamp(5.8 / (Math.PI * f0), 0.0024, 0.0068);
+        d.toneMix = 0.28;
+        d.noiseLpAlpha = 0.62 - 0.22 * this.deepSoftFactor;
+        d.pan = pan;
+        d.sr = this.sr;
+        pool.spawn(d);
+      }
+
+      const spRate = 14.0 * this.flowMod * (1 - 0.35 * this.deepSoftFactor);
+      const dt = (0.20 + 0.80 * sampleStreamExp(this.rng)) / Math.max(3, spRate);
+      this.splashCountdown = Math.max(48, (dt * this.sr) | 0);
+    }
+
+    // 3. Rippling wideband water-over-stones bed
     const pL = this.waterL.step();
     const pR = this.waterR.step();
-    const srcL = pL * 0.58 + this.waterL.brown * 0.36;
-    const srcR = pR * 0.58 + this.waterR.brown * 0.36;
+    const modL = clamp(1.0 + this.ripLpL.process(this.waterL.white * 3.6), 0.54, 1.56);
+    const modR = clamp(1.0 + this.ripLpR.process(this.waterR.white * 3.6), 0.54, 1.56);
 
-    const lamL = this.bedLp2L.process(
-      this.bedLp1L.process(
-        this.bedHpL.process(srcL) * 0.56 +
-          this.bedBpL.process(srcL) * 0.30 +
-          this.eddyBpL.process(srcL) * 0.18
-      )
-    );
-    const lamR = this.bedLp2R.process(
-      this.bedLp1R.process(
-        this.bedHpR.process(srcR) * 0.56 +
-          this.bedBpR.process(srcR) * 0.30 +
-          this.eddyBpR.process(srcR) * 0.18
-      )
-    );
+    const srcL = (pL * 0.64 + this.waterL.white * 0.18) * modL;
+    const srcR = (pR * 0.64 + this.waterR.white * 0.18) * modR;
 
-    const cavL = (0.64 * lamL + 0.36 * this.rockApL.process(lamL)) * 0.33 * this.flowMod * weight;
-    const cavR = (0.64 * lamR + 0.36 * this.rockApR.process(lamR)) * 0.33 * this.flowMod * weight;
+    const bedL =
+      (this.bedLpL.process(this.bedHpL.process(srcL)) * 0.68 + this.bedBpL.process(srcL) * 0.42) *
+      0.24 *
+      this.flowMod *
+      weight;
+    const bedR =
+      (this.bedLpR.process(this.bedHpR.process(srcR)) * 0.68 + this.bedBpR.process(srcR) * 0.42) *
+      0.24 *
+      this.flowMod *
+      weight;
 
+    // 4. Advance crisp splashlets & 16-slot chirping micro-bubble bank
+    this.splashEnvL *= this.splashDecay;
+    this.splashEnvR *= this.splashDecay;
+    if (this.splashEnvL < DENORMAL_EPS) this.splashEnvL = 0;
+    if (this.splashEnvR < DENORMAL_EPS) this.splashEnvR = 0;
+    const spL = this.splashBpL.process(this.waterL.white * this.splashEnvL) * 0.24 * weight;
+    const spR = this.splashBpR.process(this.waterR.white * this.splashEnvR) * 0.24 * weight;
+
+    let bL = 0;
+    let bR = 0;
+    for (let id = 0; id < BUBBLE_SLOTS; id++) {
+      if (this.bAct[id] === 0) continue;
+      const e = this.bEnv[id] * this.bDec[id];
+      this.bEnv[id] = e;
+      if (e < 1e-4) {
+        this.bAct[id] = 0;
+        continue;
+      }
+      let eps = this.bEps[id] + this.bChirp[id];
+      if (eps > 1.15) eps = 1.15;
+      this.bEps[id] = eps;
+      const s = this.bSin[id] + eps * this.bCos[id];
+      const c = this.bCos[id] - eps * s;
+      this.bSin[id] = s;
+      this.bCos[id] = c;
+      const v = s * e * this.bAmp[id];
+      bL += v * this.bPanL[id];
+      bR += v * this.bPanR[id];
+    }
+
+    const mixL = bedL + spL + bL;
+    const mixR = bedR + spR + bR;
+    const cavL = 0.74 * mixL + 0.26 * this.rockApL.process(mixL);
+    const cavR = 0.74 * mixR + 0.26 * this.rockApR.process(mixR);
+
+    // Cohesive natural creek spatial focus (ICC_Mid ~ 0.65-0.75)
     const mid = 0.5 * (cavL + cavR);
-    const side = 0.5 * (cavL - cavR) * stereoWidth;
+    const side = 0.5 * (cavL - cavR) * stereoWidth * 0.58;
     outExtLR[0] = mid + side;
     outExtLR[1] = mid - side;
   }
@@ -187,10 +346,11 @@ export class MountainStreamModule {
 
 /**
  * Distant Cloud-Shielded Horizon Thunder (`distant-thunder`):
- * - >4 km shifted-Poisson 3-lobe overlapping slow envelope, STRICTLY enforcing `attack >= 450 ms`
+ * - >4 km shifted-Poisson 3-lobe overlapping slow envelope, STRICTLY enforcing `attack >= 480 ms`
  *   on every lobe (zero sharp lightning cracks!).
- * - Atmospheric acoustic absorption time-varying ZDF-SVF lowpass sweeping downward `240 Hz -> 58 Hz`.
- * - Dedicated internal 4x4 Householder multipath cloud-scattering network for vast horizon roll.
+ * - Atmospheric acoustic dispersion ZDF-SVF lowpass sweeping downward `420 Hz -> 60 Hz`
+ *   (restores realistic upper-cloud horizon roll before low-frequency absorption tail).
+ * - Dedicated internal 4x4 Householder multipath cloud-scattering network.
  */
 export class DistantThunderModule {
   private readonly sr: number;
@@ -200,7 +360,6 @@ export class DistantThunderModule {
   private readonly sweepLp = new CytomicSvf();
   private readonly subHp = new CytomicSvf();
 
-  // 3 overlapping slow lobes (zero allocation)
   private readonly lobeStartSample = new Int32Array(3);
   private readonly lobeAttackSamples = new Int32Array(3);
   private readonly lobeTotalSamples = new Int32Array(3);
@@ -214,7 +373,6 @@ export class DistantThunderModule {
   private panR = INV_SQRT2;
   private sweepUpdateCounter = 0;
 
-  // Dedicated 4x4 Householder multipath horizon scatter delays (~23, 37, 53, 79 ms)
   private readonly d0: Float32Array;
   private readonly d1: Float32Array;
   private readonly d2: Float32Array;
@@ -230,8 +388,8 @@ export class DistantThunderModule {
     this.rng = new FastRng(seed);
     this.rumbleCore = new PinkBrownCore(seed ^ 0x77665544);
 
-    this.sweepLp.setLowpass(240, 0.85, this.sr);
-    this.subHp.setHighpass(38, INV_SQRT2, this.sr);
+    this.sweepLp.setLowpass(420, 0.85, this.sr);
+    this.subHp.setHighpass(40, INV_SQRT2, this.sr);
 
     const scale = this.sr / 48000;
     this.d0 = new Float32Array(Math.max(64, Math.round(1103 * scale)));
@@ -239,7 +397,6 @@ export class DistantThunderModule {
     this.d2 = new Float32Array(Math.max(64, Math.round(2549 * scale)));
     this.d3 = new Float32Array(Math.max(64, Math.round(3793 * scale)));
 
-    // First distant roll arrives within 3.5 - 8.5s when enabled
     this.nextEventCountdown = Math.floor(this.rng.nextRange(3.5, 8.5) * this.sr);
   }
 
@@ -284,18 +441,14 @@ export class DistantThunderModule {
     this.eventSample = 0;
     this.eventTotalSamples = maxEnd;
     this.eventActive = true;
-    this.sweepLp.setLowpass(240, 0.85, sr);
+    this.sweepLp.setLowpass(420, 0.85, sr);
 
-    const pan = rng.nextRange(-0.52, 0.52);
+    const pan = rng.nextRange(-0.56, 0.56);
     const theta = (pan + 1) * QUARTER_PI;
     this.panL = Math.cos(theta) * Math.SQRT2;
     this.panR = Math.sin(theta) * Math.SQRT2;
   }
 
-  /**
-   * Advances distant thunder roll. Writes stereo multipath horizon scatter into `outExtLR[0..1]`
-   * and returns `<140 Hz` mono sub-rumble cognitive camouflage component.
-   */
   public step(weight: number, stereoWidth: number, outExtLR: Float32Array): number {
     if (weight < 0.001 && !this.eventActive && this.tailEnergy < 1e-8) {
       outExtLR[0] = 0;
@@ -306,7 +459,6 @@ export class DistantThunderModule {
     if (!this.eventActive && weight >= 0.001) {
       if (--this.nextEventCountdown <= 0) {
         this.triggerThreeLobeRumble();
-        // Shifted-Poisson 22 - 58s horizon interval
         this.nextEventCountdown = Math.floor(this.rng.nextShiftedPoisson(22, 16) * this.sr);
       }
     }
@@ -324,7 +476,6 @@ export class DistantThunderModule {
             const atk = this.lobeAttackSamples[k];
             let e: number;
             if (local < atk) {
-              // Smooth raised-cosine attack (>= 480 ms, zero derivative discontinuity!)
               e = 0.5 * (1 - Math.cos((Math.PI * local) / atk));
             } else {
               const rem01 = (local - atk) / Math.max(1, tot - atk);
@@ -335,11 +486,11 @@ export class DistantThunderModule {
         }
         envSum = Math.min(1.25, envSum);
 
-        // Atmospheric dispersion & absorption LPF sweep: 240 Hz -> 58 Hz
+        // Cloud-echo dispersion & atmospheric absorption LPF sweep: 420 Hz -> 60 Hz
         if ((++this.sweepUpdateCounter & 31) === 0) {
           const prog = clamp(n / Math.max(1, this.eventTotalSamples), 0, 1);
-          const cutoffHz = 240 * Math.pow(58 / 240, prog);
-          this.sweepLp.setLowpass(cutoffHz, 0.88, this.sr);
+          const cutoffHz = 420 * Math.pow(60 / 420, prog);
+          this.sweepLp.setLowpass(cutoffHz, 0.86, this.sr);
         }
       }
     }
@@ -347,12 +498,10 @@ export class DistantThunderModule {
     let dryRumble = 0;
     if (envSum > 1e-5) {
       this.rumbleCore.step();
-      // Nonlinear brownian cloud-shear turbulence
-      const nonLin = fastTanh(this.rumbleCore.brown * 1.65 + this.rumbleCore.pink * 0.45);
-      dryRumble = this.subHp.process(this.sweepLp.process(nonLin)) * envSum * 0.42;
+      const nonLin = fastTanh(this.rumbleCore.brown * 1.45 + this.rumbleCore.pink * 0.65);
+      dryRumble = this.subHp.process(this.sweepLp.process(nonLin)) * envSum * 0.38;
     }
 
-    // 4x4 Householder multipath cloud-scattering network
     const r0 = this.d0[this.i0];
     const r1 = this.d1[this.i1];
     const r2 = this.d2[this.i2];
@@ -377,14 +526,14 @@ export class DistantThunderModule {
 
     this.tailEnergy = r0 * r0 + r1 * r1 + r2 * r2 + r3 * r3;
 
-    const scatL = (dryRumble * 0.45 + (r0 - r2) * 0.34) * this.panL * weight;
-    const scatR = (dryRumble * 0.45 + (r1 - r3) * 0.34) * this.panR * weight;
+    const scatL = (dryRumble * 0.48 + (r0 - r2) * 0.36) * this.panL * weight;
+    const scatR = (dryRumble * 0.48 + (r1 - r3) * 0.36) * this.panR * weight;
 
     const mid = 0.5 * (scatL + scatR);
     const side = 0.5 * (scatL - scatR) * stereoWidth;
     outExtLR[0] = mid + side;
     outExtLR[1] = mid - side;
 
-    return (dryRumble * 0.42 + 0.18 * (r0 + r1)) * weight;
+    return (dryRumble * 0.25 + 0.10 * (r0 + r1)) * weight;
   }
 }

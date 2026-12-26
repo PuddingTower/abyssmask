@@ -397,10 +397,10 @@ export const DEFAULT_CONFIG: SleepScheduleConfig = {
 };
 
 export const DEFAULT_LAYER_MIX: LayerMix = {
-  subBed: 0.85,
-  organicBed: 1.08,
-  microEvents: 0.65,
-  reverb: 0.28
+  subBed: 0.76,
+  organicBed: 1.12,
+  microEvents: 0.58,
+  reverb: 0.23
 };
 
 export const DEFAULT_PEQ_BANDS: PeqBand[] = [
