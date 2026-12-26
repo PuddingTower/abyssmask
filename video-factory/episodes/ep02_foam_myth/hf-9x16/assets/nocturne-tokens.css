@@ -1,0 +1,83 @@
+@font-face {
+  font-family: "NocturneSC";
+  src: url("fonts/NotoSansSC-VF.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --nf-bg: #060a10;
+  --nf-bg-elev: #0b1422;
+  --nf-bg-card: rgba(11, 20, 34, 0.88);
+  --nf-struct: #82b4d2;
+  --nf-danger: #e85d4a;
+  --nf-shield: #67d8ef;
+  --nf-gold: #f5ba6a;
+  --nf-ink: #eaf2fa;
+  --nf-muted: #9cb2c8;
+  --nf-border: rgba(130, 180, 210, 0.24);
+  --nf-font-sans: "NocturneSC", "Inter", sans-serif;
+  --nf-font-mono: "JetBrains Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--nf-bg);
+  color: var(--nf-ink);
+  font-family: var(--nf-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.nf-stage-16x9 {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: radial-gradient(960px 600px at 50% 42%, rgba(28, 92, 114, 0.22), #060a10 78%);
+  color: var(--nf-ink);
+  font-family: var(--nf-font-sans);
+}
+
+.nf-stage-9x16 {
+  position: relative;
+  width: 1080px;
+  height: 1920px;
+  overflow: hidden;
+  background: radial-gradient(640px 640px at 50% 38%, rgba(28, 92, 114, 0.22), #060a10 78%);
+  color: var(--nf-ink);
+  font-family: var(--nf-font-sans);
+}
+
+.nf-subtitle-bar {
+  position: absolute;
+  left: 192px;
+  right: 192px;
+  bottom: 74px;
+  text-align: center;
+  font-size: 38px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--nf-ink);
+  text-shadow: 0 3px 16px rgba(0, 0, 0, 0.92), 0 0 2px rgba(6, 10, 16, 0.95);
+}
+
+.nf-subtitle-bar-9x16 {
+  position: absolute;
+  left: 120px;
+  width: 660px;
+  top: 1090px;
+  text-align: center;
+  font-size: 44px;
+  line-height: 1.32;
+  font-weight: 700;
+  color: var(--nf-ink);
+  text-shadow: 0 3px 18px rgba(0, 0, 0, 0.95);
+}

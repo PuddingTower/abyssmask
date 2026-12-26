@@ -1,0 +1,76 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      font-family: "NocturneSC", "Inter", sans-serif;
+    }
+    .cap-box {
+      position: absolute;
+      left: 192px;
+      right: 192px;
+      bottom: 66px;
+      display: flex;
+      justify-content: center;
+    }
+    .cap-text {
+      display: inline-block;
+      padding: 12px 30px;
+      border-radius: 14px;
+      background: rgba(6, 10, 16, 0.78);
+      border: 1px solid rgba(130, 180, 210, 0.22);
+      font-size: 36px;
+      line-height: 1.3;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #eaf2fa;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
+      opacity: 0;
+    }
+  </style>
+  <div id="root" data-composition-id="captions" data-width="1920" data-height="1080" data-duration="148">
+    <div class="cap-box">
+      <div id="cap-line" class="cap-text" data-layout-allow-caption-zone></div>
+    </div>
+  </div>
+  <script>
+    const capEl = document.getElementById("cap-line");
+    const subs = [];
+    for (const sc of window.EP02_MANIFEST.scenes) {
+      for (const s of sc.subtitles) {
+        subs.push(s);
+      }
+    }
+
+    function updateCaption(tSec) {
+      let active = null;
+      for (let i = 0; i < subs.length; i++) {
+        if (tSec >= subs[i].start_s && tSec <= subs[i].end_s) {
+          active = subs[i];
+          break;
+        }
+      }
+      if (!active) {
+        capEl.style.opacity = "0";
+        return;
+      }
+      capEl.textContent = active.text;
+      const fadeIn = Math.min(1, (tSec - active.start_s) / 0.14);
+      const fadeOut = Math.min(1, (active.end_s - tSec) / 0.14);
+      capEl.style.opacity = String(Math.max(0, Math.min(fadeIn, fadeOut)));
+    }
+
+    const clock = { t: 0 };
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      clock,
+      { t: 0 },
+      { t: 148.0, duration: 148.0, ease: "none", onUpdate: () => updateCaption(clock.t) },
+      0,
+    );
+    updateCaption(0);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["captions"] = tl;
+  </script>
+</template>

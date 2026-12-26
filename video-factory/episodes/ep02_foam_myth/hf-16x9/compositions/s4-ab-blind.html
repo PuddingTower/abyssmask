@@ -1,0 +1,346 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      background: #060a10;
+      font-family: "NocturneSC", "Inter", sans-serif;
+      color: #eaf2fa;
+      overflow: hidden;
+    }
+    .s4-head {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 62px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .s4-h1 {
+      font-size: 40px;
+      font-weight: 700;
+    }
+    .s4-pills {
+      display: flex;
+      gap: 14px;
+    }
+    .s4-pill {
+      padding: 9px 20px;
+      border-radius: 999px;
+      font-size: 20px;
+      font-weight: 600;
+      background: rgba(11, 20, 34, 0.92);
+      border: 1px solid rgba(103, 216, 239, 0.45);
+      color: #67d8ef;
+    }
+    .s4-trust {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 132px;
+      display: flex;
+      justify-content: space-between;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 19px;
+      color: #9cb2c8;
+      padding: 10px 22px;
+      border-radius: 12px;
+      background: rgba(11, 20, 34, 0.72);
+      border: 1px solid rgba(130, 180, 210, 0.18);
+    }
+    .s4-buffer {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 200px;
+      height: 650px;
+      border-radius: 24px;
+      background: #0b1422;
+      border: 1px solid rgba(103, 216, 239, 0.4);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+      z-index: 5;
+    }
+    .s4-buf-title {
+      font-size: 46px;
+      font-weight: 700;
+      color: #eaf2fa;
+    }
+    .s4-buf-row {
+      display: flex;
+      align-items: center;
+      gap: 54px;
+    }
+    .s4-ear {
+      width: 150px;
+      padding: 18px 0;
+      text-align: center;
+      border-radius: 18px;
+      border: 2px solid rgba(130, 180, 210, 0.28);
+      background: rgba(6, 10, 16, 0.8);
+      font-size: 26px;
+      font-weight: 700;
+      color: #9cb2c8;
+    }
+    .s4-count-num {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 84px;
+      font-weight: 700;
+      color: #67d8ef;
+      width: 120px;
+      text-align: center;
+    }
+    .s4-cards {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 200px;
+      height: 650px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 28px;
+    }
+    .s4-card {
+      border-radius: 22px;
+      background: #0b1422;
+      border: 2px solid rgba(130, 180, 210, 0.22);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0.42;
+    }
+    .s4-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .s4-group-tag {
+      font-size: 26px;
+      font-weight: 700;
+    }
+    .s4-status {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 18px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(130, 180, 210, 0.14);
+      color: #9cb2c8;
+    }
+    .s4-sub {
+      font-size: 21px;
+      color: #9cb2c8;
+      margin-top: 8px;
+    }
+    .s4-canvas {
+      width: 100%;
+      height: 360px;
+      border-radius: 14px;
+      background: #060a10;
+      border: 1px solid rgba(130, 180, 210, 0.16);
+      display: block;
+    }
+    .s4-metric {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding-top: 10px;
+      border-top: 1px solid rgba(130, 180, 210, 0.16);
+    }
+    .s4-metric-lbl {
+      font-size: 20px;
+      color: #9cb2c8;
+    }
+    .s4-metric-val {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      font-weight: 700;
+    }
+  </style>
+  <div id="root" data-composition-id="s4-ab-blind" data-width="1920" data-height="1080" data-duration="28">
+    <div class="s4-head">
+      <div class="s4-h1">24 秒零压缩等增益 A / B / C 耳机盲测</div>
+      <div id="s4-pills" class="s4-pills">
+        <div class="s4-pill">4秒戴耳机校准</div>
+        <div class="s4-pill">等增益 A/B/C 盲测</div>
+      </div>
+    </div>
+
+    <div class="s4-trust">
+      <span>BGM: -∞ dBFS (精确归零)</span>
+      <span>入射峰值差: 0.00 dB</span>
+      <span>绝对刻度: -60 ~ 0 dBFS (禁 AGC)</span>
+      <span>线性母带: -14.0 LUFS / AAC 256k</span>
+    </div>
+
+    <div id="s4-buffer" class="s4-buffer">
+      <div class="s4-buf-title">请戴上耳机 · 4 秒左右声道校准</div>
+      <div class="s4-buf-row">
+        <div id="s4-ear-l" class="s4-ear">L 左耳 780Hz</div>
+        <div id="s4-count" class="s4-count-num">4</div>
+        <div id="s4-ear-r" class="s4-ear">R 右耳 780Hz</div>
+      </div>
+      <div style="font-size: 28px; color: #9cb2c8">外放缺失 &lt;150 Hz 低频 · 同步看绝对声压条</div>
+    </div>
+
+    <div class="s4-cards">
+      <div id="s4-card-a" class="s4-card">
+        <div>
+          <div class="s4-card-head">
+            <div class="s4-group-tag" style="color: #e85d4a">A 组 · 裸墙 + 2mm 门缝</div>
+            <div id="s4-st-a" class="s4-status">待播放</div>
+          </div>
+          <div class="s4-sub">基准对照组 · 室内混响 RT60 = 0.85s</div>
+        </div>
+        <canvas id="s4-cv-a" class="s4-canvas" width="460" height="360"></canvas>
+        <div class="s4-metric">
+          <span class="s4-metric-lbl">均方根电平 (绝对刻度)</span>
+          <span class="s4-metric-val" style="color: #e85d4a">-17.3 dBFS</span>
+        </div>
+      </div>
+
+      <div id="s4-card-b" class="s4-card">
+        <div>
+          <div class="s4-card-head">
+            <div class="s4-group-tag" style="color: #f5ba6a">B 组 · 5cm 海绵 + 2mm 门缝</div>
+            <div id="s4-st-b" class="s4-status">待播放</div>
+          </div>
+          <div class="s4-sub">回声消失 (RT60=0.20s) · 穿墙几乎未降</div>
+        </div>
+        <canvas id="s4-cv-b" class="s4-canvas" width="460" height="360"></canvas>
+        <div class="s4-metric">
+          <span class="s4-metric-lbl">相对 A 组衰减</span>
+          <span class="s4-metric-val" style="color: #f5ba6a">-1.05 dB</span>
+        </div>
+      </div>
+
+      <div id="s4-card-c" class="s4-card">
+        <div>
+          <div class="s4-card-head">
+            <div class="s4-group-tag" style="color: #67d8ef">C 组 · 封死 2mm 门缝胶条</div>
+            <div id="s4-st-c" class="s4-status">待播放</div>
+          </div>
+          <div class="s4-sub">同一堵墙 · 仅封死周边 2mm 缝隙</div>
+        </div>
+        <canvas id="s4-cv-c" class="s4-canvas" width="460" height="360"></canvas>
+        <div class="s4-metric">
+          <span class="s4-metric-lbl">相对 A 组衰减</span>
+          <span class="s4-metric-val" style="color: #67d8ef">-15.97 dB</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const telem = window.EP02_TELEMETRY;
+    const envA = telem.envelopes_30fps_dbfs.group_a_bare;
+    const envB = telem.envelopes_30fps_dbfs.group_b_foam;
+    const envC = telem.envelopes_30fps_dbfs.group_c_sealed;
+
+    const ctxA = document.getElementById("s4-cv-a").getContext("2d");
+    const ctxB = document.getElementById("s4-cv-b").getContext("2d");
+    const ctxC = document.getElementById("s4-cv-c").getContext("2d");
+
+    const countEl = document.getElementById("s4-count");
+    const earL = document.getElementById("s4-ear-l");
+    const earR = document.getElementById("s4-ear-r");
+    const stA = document.getElementById("s4-st-a");
+    const stB = document.getElementById("s4-st-b");
+    const stC = document.getElementById("s4-st-c");
+
+    function drawFixedDbPlot(ctx, env, progress01, color) {
+      const w = 460;
+      const h = 360;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = "#060a10";
+      ctx.fillRect(0, 0, w, h);
+
+      // Fixed absolute dBFS grid (-60 to 0 dBFS, ZERO AGC)
+      ctx.strokeStyle = "rgba(130, 180, 210, 0.15)";
+      ctx.lineWidth = 1;
+      ctx.font = "15px JetBrains Mono, monospace";
+      ctx.fillStyle = "#7e97b0";
+      for (let db = -50; db <= -10; db += 10) {
+        const y = h - ((db + 60) / 60) * (h - 36) - 18;
+        ctx.beginPath();
+        ctx.moveTo(56, y);
+        ctx.lineTo(w - 14, y);
+        ctx.stroke();
+        ctx.fillText(db + "dB", 6, y + 5);
+      }
+
+      const count = Math.max(0, Math.min(env.length, Math.floor(progress01 * env.length)));
+      if (count <= 1) return;
+
+      const plotW = w - 74;
+      ctx.beginPath();
+      for (let i = 0; i < count; i++) {
+        const x = 58 + (i / (env.length - 1)) * plotW;
+        const db = Math.max(-60, Math.min(0, env[i]));
+        const y = h - ((db + 60) / 60) * (h - 36) - 18;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Fill under curve softly
+      const lastX = 58 + ((count - 1) / (env.length - 1)) * plotW;
+      ctx.lineTo(lastX, h - 18);
+      ctx.lineTo(58, h - 18);
+      ctx.closePath();
+      ctx.fillStyle = color === "#e85d4a" ? "rgba(232,93,74,0.18)" : color === "#f5ba6a" ? "rgba(245,186,106,0.18)" : "rgba(103,216,239,0.2)";
+      ctx.fill();
+    }
+
+    function updateSceneAt(tSec) {
+      // 0..4.0s countdown buffer
+      const rem = Math.max(1, Math.ceil(4.0 - tSec));
+      countEl.textContent = String(Math.min(4, rem));
+      const lActive = tSec >= 1.15 && tSec <= 1.85;
+      const rActive = tSec >= 2.15 && tSec <= 2.85;
+      earL.style.borderColor = lActive ? "#67d8ef" : "rgba(130,180,210,0.28)";
+      earL.style.color = lActive ? "#67d8ef" : "#9cb2c8";
+      earR.style.borderColor = rActive ? "#67d8ef" : "rgba(130,180,210,0.28)";
+      earR.style.color = rActive ? "#67d8ef" : "#9cb2c8";
+
+      // Progress for A (4.0..10.5), B (12.5..19.0), C (21.0..27.5)
+      const pA = Math.max(0, Math.min(1, (tSec - 4.0) / 6.5));
+      const pB = Math.max(0, Math.min(1, (tSec - 12.5) / 6.5));
+      const pC = Math.max(0, Math.min(1, (tSec - 21.0) / 6.5));
+      drawFixedDbPlot(ctxA, envA, pA, "#e85d4a");
+      drawFixedDbPlot(ctxB, envB, pB, "#f5ba6a");
+      drawFixedDbPlot(ctxC, envC, pC, "#67d8ef");
+
+      stA.textContent = tSec < 4.0 ? "待播放" : tSec <= 10.5 ? "播放中" : "已定格对比";
+      stB.textContent = tSec < 12.5 ? "待播放" : tSec <= 19.0 ? "播放中" : "已定格对比";
+      stC.textContent = tSec < 21.0 ? "待播放" : tSec <= 27.5 ? "播放中" : "已定格对比";
+    }
+
+    const clock = { t: 0 };
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      clock,
+      { t: 0 },
+      { t: 28.0, duration: 28.0, ease: "none", onUpdate: () => updateSceneAt(clock.t) },
+      0,
+    );
+    // Fade out 4.0s headphone buffer cleanly at 3.7..4.0s
+    tl.fromTo("#s4-buffer", { opacity: 1 }, { opacity: 0, duration: 0.3, ease: "power2.in" }, 3.7);
+    // Highlight active cards cleanly
+    tl.fromTo("#s4-card-a", { opacity: 0.42 }, { opacity: 1, borderColor: "#e85d4a", duration: 0.25 }, 4.0);
+    tl.to("#s4-card-a", { opacity: 0.78, duration: 0.25 }, 11.2);
+    tl.fromTo("#s4-card-b", { opacity: 0.42 }, { opacity: 1, borderColor: "#f5ba6a", duration: 0.25 }, 12.5);
+    tl.to("#s4-card-b", { opacity: 0.78, duration: 0.25 }, 19.7);
+    tl.fromTo("#s4-card-c", { opacity: 0.42 }, { opacity: 1, borderColor: "#67d8ef", duration: 0.25 }, 21.0);
+    // Fade floating pills 0.30s before cut
+    tl.to("#s4-pills", { opacity: 0, duration: 0.25 }, 27.7);
+    updateSceneAt(0);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s4-ab-blind"] = tl;
+  </script>
+</template>

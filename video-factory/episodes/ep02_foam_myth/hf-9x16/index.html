@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <title>EP02-V · 24秒耳机盲测：波浪海绵 vs 2mm门缝</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <script src="assets/fdtd2d-global.js"></script>
+    <script src="assets/ep02-data.js"></script>
+    <link rel="stylesheet" href="assets/nocturne-tokens.css" />
+    <style>
+      html,
+      body {
+        width: 1080px;
+        height: 1920px;
+        overflow: hidden;
+        background: #060a10;
+      }
+      #root {
+        position: relative;
+        width: 1080px;
+        height: 1920px;
+        overflow: hidden;
+        background: radial-gradient(760px 760px at 42% 38%, rgba(28, 92, 114, 0.28), #060a10 78%);
+        font-family: "NocturneSC", "Inter", sans-serif;
+        color: #eaf2fa;
+      }
+      /* Strict TikTok/Douyin safe zone: x in [120, 780], y in [288, 1248] */
+      .v-safe {
+        position: absolute;
+        left: 120px;
+        top: 296px;
+        width: 660px;
+        height: 944px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .v-hook {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .v-kicker {
+        display: inline-block;
+        align-self: flex-start;
+        padding: 8px 18px;
+        border-radius: 999px;
+        font-size: 28px;
+        font-weight: 700;
+        background: rgba(11, 20, 34, 0.92);
+        border: 1px solid rgba(103, 216, 239, 0.5);
+        color: #67d8ef;
+      }
+      .v-title {
+        font-size: 52px;
+        line-height: 1.18;
+        font-weight: 800;
+        letter-spacing: 0.01em;
+      }
+      .v-title em {
+        font-style: normal;
+        color: #e85d4a;
+      }
+      .v-visual-card {
+        position: relative;
+        width: 660px;
+        height: 456px;
+        border-radius: 22px;
+        background: #0b1422;
+        border: 2px solid rgba(130, 180, 210, 0.3);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .v-card-head {
+        padding: 14px 20px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        background: rgba(6, 10, 16, 0.78);
+        border-bottom: 1px solid rgba(130, 180, 210, 0.18);
+        font-size: 28px;
+        font-weight: 700;
+      }
+      .v-card-mono {
+        font-family: "JetBrains Mono", monospace;
+        font-size: 28px;
+        color: #67d8ef;
+      }
+      .v-fdtd-box {
+        position: relative;
+        flex: 1;
+        background: #060a10;
+      }
+      .v-fdtd-box canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .v-overlay-panel {
+        position: absolute;
+        inset: 0;
+        background: rgba(6, 10, 16, 0.92);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        padding: 20px;
+        text-align: center;
+      }
+      .v-count {
+        font-family: "JetBrains Mono", monospace;
+        font-size: 96px;
+        font-weight: 800;
+        color: #67d8ef;
+        line-height: 1;
+      }
+      .v-ears {
+        display: flex;
+        gap: 24px;
+      }
+      .v-ear {
+        padding: 10px 22px;
+        border-radius: 14px;
+        border: 2px solid rgba(130, 180, 210, 0.35);
+        font-size: 28px;
+        font-weight: 700;
+        color: #9cb2c8;
+      }
+      .v-meter-box {
+        width: 660px;
+        padding: 16px 20px;
+        border-radius: 18px;
+        background: rgba(11, 20, 34, 0.9);
+        border: 1px solid rgba(130, 180, 210, 0.25);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .v-meter-top {
+        display: flex;
+        justify-content: space-between;
+        font-size: 28px;
+        font-weight: 700;
+      }
+      .v-bar-bg {
+        height: 22px;
+        border-radius: 999px;
+        background: rgba(130, 180, 210, 0.16);
+        overflow: hidden;
+      }
+      .v-bar-fill {
+        height: 100%;
+        width: 12%;
+        border-radius: 999px;
+        background: #e85d4a;
+      }
+      .v-caption {
+        width: 660px;
+        min-height: 112px;
+        padding: 16px 20px;
+        border-radius: 16px;
+        background: rgba(6, 10, 16, 0.9);
+        border: 1px solid rgba(130, 180, 210, 0.26);
+        font-size: 34px;
+        line-height: 1.35;
+        font-weight: 700;
+        text-align: center;
+        color: #eaf2fa;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .v-verdict-list {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        width: 100%;
+      }
+      .v-verdict-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 14px 20px;
+        border-radius: 14px;
+        background: rgba(11, 20, 34, 0.95);
+        border: 1px solid rgba(130, 180, 210, 0.3);
+        font-size: 30px;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="ep02-vertical"
+      data-start="0"
+      data-duration="44"
+      data-width="1080"
+      data-height="1920"
+      data-fps="30"
+    >
+      <audio
+        id="ep02-v-audio"
+        class="clip"
+        src="assets/ep02_vertical_slice.wav"
+        data-start="0"
+        data-duration="44"
+        data-track-index="1"
+        data-volume="1"
+      ></audio>
+
+      <div id="v-safe" class="v-safe">
+        <div class="v-hook">
+          <div id="v-kicker" class="v-kicker">等增益耳机盲测 · BGM=-∞</div>
+          <div id="v-title" class="v-title">贴满海绵还听清隔壁？<em>24秒亲耳听</em></div>
+        </div>
+
+        <div class="v-visual-card">
+          <div class="v-card-head">
+            <span id="v-stage-lbl">4秒戴耳机校准</span>
+            <span id="v-stage-stat" class="v-card-mono">780 Hz L/R</span>
+          </div>
+          <div class="v-fdtd-box">
+            <canvas id="v-cv-fdtd" width="160" height="90"></canvas>
+
+            <div id="v-buf-overlay" class="v-overlay-panel">
+              <div id="v-count" class="v-count">4</div>
+              <div class="v-ears">
+                <div id="v-ear-l" class="v-ear">左耳 L</div>
+                <div id="v-ear-r" class="v-ear">右耳 R</div>
+              </div>
+              <div style="font-size: 28px; color: #9cb2c8">请戴耳机 · 零动态压缩</div>
+            </div>
+
+            <div id="v-end-overlay" class="v-overlay-panel" style="opacity: 0">
+              <div class="v-verdict-list">
+                <div id="v-row-1" class="v-verdict-row">
+                  <span>B组 5cm波浪海绵</span>
+                  <span style="color: #f5ba6a">-1.05 dB</span>
+                </div>
+                <div id="v-row-2" class="v-verdict-row">
+                  <span>C组 ¥20封2mm门缝</span>
+                  <span style="color: #67d8ef">-15.97 dB</span>
+                </div>
+                <div id="v-row-3" class="v-verdict-row">
+                  <span>1%漏缝 → 50dB墙塌至</span>
+                  <span style="color: #e85d4a">20.0 dB</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="v-meter-box">
+          <div class="v-meter-top">
+            <span id="v-meter-lbl">绝对声压 (-60~0 dBFS)</span>
+            <span id="v-meter-db" class="v-card-mono">-60.0 dBFS</span>
+          </div>
+          <div class="v-bar-bg">
+            <div id="v-bar-fill" class="v-bar-fill"></div>
+          </div>
+        </div>
+
+        <div id="v-caption" class="v-caption">请戴上耳机，4秒后听三组零裁剪等增益实测</div>
+      </div>
+    </div>
+
+    <script>
+      const telem = window.EP02_TELEMETRY;
+      const envA = telem.envelopes_30fps_dbfs.group_a_bare;
+      const envB = telem.envelopes_30fps_dbfs.group_b_foam;
+      const envC = telem.envelopes_30fps_dbfs.group_c_sealed;
+
+      const ctx = document.getElementById("v-cv-fdtd").getContext("2d");
+      const countEl = document.getElementById("v-count");
+      const earL = document.getElementById("v-ear-l");
+      const earR = document.getElementById("v-ear-r");
+      const stageLbl = document.getElementById("v-stage-lbl");
+      const stageStat = document.getElementById("v-stage-stat");
+      const meterDb = document.getElementById("v-meter-db");
+      const barFill = document.getElementById("v-bar-fill");
+      const capEl = document.getElementById("v-caption");
+
+      function drawFdtd(mode, frameIdx) {
+        const res = window.EP02_FDTD.simulateAtFrame({ nx: 160, ny: 90, frameIdx, substepsPerFrame: 4, mode });
+        const { p, wallX0, wallX1, gapY0, gapY1 } = res;
+        const img = ctx.createImageData(160, 90);
+        for (let y = 0; y < 90; y++) {
+          for (let x = 0; x < 160; x++) {
+            const i = y * 160 + x;
+            const isBarrier =
+              x >= wallX0 &&
+              x <= wallX1 &&
+              y >= 8 &&
+              y < 82 &&
+              !(mode === "gap_2mm" && y >= gapY0 && y <= gapY1);
+            if (isBarrier) {
+              img.data[i * 4] = mode === "foam" ? 96 : 130;
+              img.data[i * 4 + 1] = mode === "foam" ? 80 : 180;
+              img.data[i * 4 + 2] = mode === "foam" ? 54 : 210;
+              img.data[i * 4 + 3] = 255;
+            } else {
+              const v = Math.max(-1, Math.min(1, p[i] * 5.6));
+              const pos = Math.max(0, v);
+              const neg = Math.max(0, -v);
+              img.data[i * 4] = Math.round(8 + pos * 234);
+              img.data[i * 4 + 1] = Math.round(14 + neg * 212 + pos * 84);
+              img.data[i * 4 + 2] = Math.round(24 + neg * 239 + pos * 64);
+              img.data[i * 4 + 3] = 255;
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+
+      function updateVertical(tSec) {
+        // 0..4.0s headphone buffer
+        if (tSec < 4.0) {
+          countEl.textContent = String(Math.max(1, Math.min(4, Math.ceil(4.0 - tSec))));
+          const lOn = tSec >= 1.15 && tSec <= 1.85;
+          const rOn = tSec >= 2.15 && tSec <= 2.85;
+          earL.style.borderColor = lOn ? "#67d8ef" : "rgba(130,180,210,0.35)";
+          earL.style.color = lOn ? "#67d8ef" : "#9cb2c8";
+          earR.style.borderColor = rOn ? "#67d8ef" : "rgba(130,180,210,0.35)";
+          earR.style.color = rOn ? "#67d8ef" : "#9cb2c8";
+          stageLbl.textContent = "4秒戴耳机校准";
+          stageStat.textContent = "780 Hz L/R";
+          meterDb.textContent = "-60.0 dBFS";
+          barFill.style.width = "4%";
+          barFill.style.background = "#67d8ef";
+          capEl.textContent = "请戴上耳机，4秒后听三组零裁剪等增益实测";
+          drawFdtd("gap_2mm", 20);
+          return;
+        }
+
+        // 4.0..10.5s Group A (Bare + 2mm gap)
+        if (tSec < 12.5) {
+          const idx = Math.min(envA.length - 1, Math.max(0, Math.floor((tSec - 4.0) * 30)));
+          const db = tSec <= 10.5 ? envA[idx] : -60.0;
+          stageLbl.textContent = "A组 · 裸墙+2mm门缝";
+          stageStat.textContent = "-17.3 dBFS";
+          meterDb.textContent = db.toFixed(1) + " dBFS";
+          barFill.style.width = Math.max(4, ((db + 60) / 60) * 100).toFixed(1) + "%";
+          barFill.style.background = "#e85d4a";
+          capEl.textContent = "A组裸墙加门缝：混响大，隔壁人声很清楚";
+          drawFdtd("gap_2mm", 18 + Math.round((tSec - 4.0) * 10));
+          return;
+        }
+
+        // 12.5..19.0s Group B (5cm foam + 2mm gap)
+        if (tSec < 21.0) {
+          const idx = Math.min(envB.length - 1, Math.max(0, Math.floor((tSec - 12.5) * 30)));
+          const db = tSec <= 19.0 ? envB[idx] : -60.0;
+          stageLbl.textContent = "B组 · 贴满5cm海绵";
+          stageStat.textContent = "仅降 1.05 dB";
+          meterDb.textContent = db.toFixed(1) + " dBFS";
+          barFill.style.width = Math.max(4, ((db + 60) / 60) * 100).toFixed(1) + "%";
+          barFill.style.background = "#f5ba6a";
+          capEl.textContent = "B组贴满海绵：回声没了，隔壁照样听得清";
+          drawFdtd("foam", 18 + Math.round((tSec - 12.5) * 10));
+          return;
+        }
+
+        // 21.0..27.5s Group C (Sealed 2mm door gap)
+        if (tSec < 28.0) {
+          const idx = Math.min(envC.length - 1, Math.max(0, Math.floor((tSec - 21.0) * 30)));
+          const db = tSec <= 27.5 ? envC[idx] : -60.0;
+          stageLbl.textContent = "C组 · 封死2mm门缝";
+          stageStat.textContent = "直降 15.97 dB";
+          meterDb.textContent = db.toFixed(1) + " dBFS";
+          barFill.style.width = Math.max(4, ((db + 60) / 60) * 100).toFixed(1) + "%";
+          barFill.style.background = "#67d8ef";
+          capEl.textContent = "C组只封死两毫米门缝：人声瞬间塌下去";
+          drawFdtd("mass_wall", 18 + Math.round((tSec - 21.0) * 10));
+          return;
+        }
+
+        // 28.0..44.0s Verdict + AbyssMask CTA
+        stageLbl.textContent = "租房避坑结论";
+        stageStat.textContent = "吸音 ≠ 隔音";
+        meterDb.textContent = "-15.97 dB";
+        barFill.style.width = "22%";
+        barFill.style.background = "#67d8ef";
+        if (tSec < 36.0) {
+          capEl.textContent = "租房先花二十块封门缝，别交海绵智商税";
+        } else {
+          capEl.textContent = "穿墙低频，交给静界纯代码声景垫底";
+        }
+      }
+
+      const clock = { t: 0 };
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo(
+        clock,
+        { t: 0 },
+        { t: 44.0, duration: 44.0, ease: "none", onUpdate: () => updateVertical(clock.t) },
+        0,
+      );
+      tl.fromTo("#v-buf-overlay", { opacity: 1 }, { opacity: 0, duration: 0.25 }, 3.75);
+      tl.fromTo("#v-end-overlay", { opacity: 0 }, { opacity: 1, duration: 0.35 }, 28.0);
+      tl.fromTo("#v-row-1", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45 }, 28.2);
+      tl.fromTo("#v-row-2", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45 }, 30.6);
+      tl.fromTo("#v-row-3", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45 }, 33.0);
+      tl.to("#v-row-2", { borderColor: "#67d8ef", duration: 1.5, repeat: 5, yoyo: true, ease: "sine.inOut" }, 34.0);
+      // Fade floating kicker pill 0.30s before end
+      tl.to("#v-kicker", { opacity: 0, duration: 0.25 }, 43.7);
+      updateVertical(0);
+      window.__timelines = window.__timelines || {};
+      window.__timelines["ep02-vertical"] = tl;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,241 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      background: #060a10;
+      font-family: "NocturneSC", "Inter", sans-serif;
+      color: #eaf2fa;
+      overflow: hidden;
+    }
+    .s2-head {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 66px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .s2-h1 {
+      font-size: 42px;
+      font-weight: 700;
+    }
+    .s2-pills {
+      display: flex;
+      gap: 14px;
+    }
+    .s2-pill {
+      padding: 9px 20px;
+      border-radius: 999px;
+      font-size: 21px;
+      font-weight: 600;
+      background: rgba(11, 20, 34, 0.9);
+      border: 1px solid rgba(103, 216, 239, 0.42);
+      color: #67d8ef;
+    }
+    .s2-split {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 162px;
+      height: 690px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 36px;
+    }
+    .s2-panel {
+      position: relative;
+      border: 1px solid rgba(130, 180, 210, 0.28);
+      border-radius: 20px;
+      background: #0b1422;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .s2-panel-top {
+      padding: 20px 26px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(130, 180, 210, 0.16);
+      background: rgba(6, 10, 16, 0.65);
+    }
+    .s2-panel-title {
+      font-size: 25px;
+      font-weight: 700;
+    }
+    .s2-badge {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 20px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(232, 93, 74, 0.16);
+      border: 1px solid rgba(232, 93, 74, 0.5);
+      color: #f5ba6a;
+    }
+    .s2-badge.good {
+      background: rgba(103, 216, 239, 0.14);
+      border-color: rgba(103, 216, 239, 0.5);
+      color: #67d8ef;
+    }
+    .s2-canvas-wrap {
+      position: relative;
+      flex: 1;
+      background: #060a10;
+    }
+    .s2-canvas-wrap canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: auto;
+    }
+    .s2-meter {
+      padding: 18px 26px 22px;
+      background: rgba(6, 10, 16, 0.82);
+      border-top: 1px solid rgba(130, 180, 210, 0.16);
+    }
+    .s2-meter-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 20px;
+      color: #9cb2c8;
+      margin-bottom: 10px;
+    }
+    .s2-meter-val {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      color: #eaf2fa;
+    }
+    .s2-bar-bg {
+      height: 14px;
+      border-radius: 999px;
+      background: rgba(130, 180, 210, 0.14);
+      overflow: hidden;
+    }
+    .s2-bar-fill {
+      height: 100%;
+      width: 5%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f5ba6a, #e85d4a);
+    }
+    .s2-bar-fill.shield {
+      background: linear-gradient(90deg, #2b8ba8, #67d8ef);
+    }
+  </style>
+  <div id="root" data-composition-id="s2-fdtd-wall" data-width="1920" data-height="1080" data-duration="32">
+    <div class="s2-head">
+      <div id="s2-h1" class="s2-h1">2D 线性声学波动方程 · 透射能量实算</div>
+      <div id="s2-pills" class="s2-pills">
+        <div class="s2-pill">2D 波动方程</div>
+        <div class="s2-pill">多孔吸声 vs 质量定律</div>
+      </div>
+    </div>
+
+    <div class="s2-split">
+      <div class="s2-panel">
+        <div class="s2-panel-top">
+          <div class="s2-panel-title">5cm 开孔波浪海绵</div>
+          <div id="s2-badge-foam" class="s2-badge">α=0.8 · 低阻抗直穿</div>
+        </div>
+        <div class="s2-canvas-wrap">
+          <canvas id="s2-cv-foam" width="160" height="90"></canvas>
+        </div>
+        <div class="s2-meter">
+          <div class="s2-meter-row">
+            <span>右侧卧室透射声压比 (绝对刻度)</span>
+            <span id="s2-val-foam" class="s2-meter-val">0.0%</span>
+          </div>
+          <div class="s2-bar-bg"><div id="s2-bar-foam" class="s2-bar-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="s2-panel">
+        <div class="s2-panel-top">
+          <div class="s2-panel-title">高面密度隔墙 (质量定律)</div>
+          <div id="s2-badge-wall" class="s2-badge good">STC 50 dB(A)</div>
+        </div>
+        <div class="s2-canvas-wrap">
+          <canvas id="s2-cv-wall" width="160" height="90"></canvas>
+        </div>
+        <div class="s2-meter">
+          <div class="s2-meter-row">
+            <span>右侧卧室透射声压比 (绝对刻度)</span>
+            <span id="s2-val-wall" class="s2-meter-val">0.0%</span>
+          </div>
+          <div class="s2-bar-bg"><div id="s2-bar-wall" class="s2-bar-fill shield"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const cFoam = document.getElementById("s2-cv-foam").getContext("2d");
+    const cWall = document.getElementById("s2-cv-wall").getContext("2d");
+    const valFoam = document.getElementById("s2-val-foam");
+    const valWall = document.getElementById("s2-val-wall");
+    const barFoam = document.getElementById("s2-bar-foam");
+    const barWall = document.getElementById("s2-bar-wall");
+
+    function renderFdtd(ctx, mode, frameIdx, valEl, barEl) {
+      const res = window.EP02_FDTD.simulateAtFrame({ nx: 160, ny: 90, frameIdx, substepsPerFrame: 4, mode });
+      const { p, rmsLeft, rmsRight, wallX0, wallX1 } = res;
+      const img = ctx.createImageData(160, 90);
+      for (let y = 0; y < 90; y++) {
+        for (let x = 0; x < 160; x++) {
+          const i = y * 160 + x;
+          const isBarrier = x >= wallX0 && x <= wallX1 && y >= 8 && y < 82;
+          if (isBarrier) {
+            if (mode === "foam") {
+              img.data[i * 4] = 92;
+              img.data[i * 4 + 1] = 78;
+              img.data[i * 4 + 2] = 52;
+            } else {
+              img.data[i * 4] = 130;
+              img.data[i * 4 + 1] = 180;
+              img.data[i * 4 + 2] = 210;
+            }
+            img.data[i * 4 + 3] = 255;
+          } else {
+            const v = Math.max(-1, Math.min(1, p[i] * 5.2));
+            const pos = Math.max(0, v);
+            const neg = Math.max(0, -v);
+            img.data[i * 4] = Math.round(8 + pos * 232);
+            img.data[i * 4 + 1] = Math.round(14 + neg * 212 + pos * 84);
+            img.data[i * 4 + 2] = Math.round(24 + neg * 239 + pos * 64);
+            img.data[i * 4 + 3] = 255;
+          }
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const ratio = rmsLeft > 1e-4 ? Math.min(100, (rmsRight / rmsLeft) * 100) : 0;
+      valEl.textContent = ratio.toFixed(1) + "%";
+      barEl.style.width = Math.max(2, ratio).toFixed(1) + "%";
+    }
+
+    const proxy = { frame: 10 };
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s2-h1", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.6 }, 0.1);
+    tl.fromTo("#s2-pills", { opacity: 0 }, { opacity: 1, duration: 0.5 }, 0.25);
+    tl.fromTo(
+      proxy,
+      { frame: 10 },
+      {
+        frame: 110,
+        duration: 31.8,
+        ease: "none",
+        onUpdate: () => {
+          const f = Math.round(proxy.frame);
+          renderFdtd(cFoam, "foam", f, valFoam, barFoam);
+          renderFdtd(cWall, "mass_wall", f, valWall, barWall);
+        },
+      },
+      0,
+    );
+    // Fade floating pills 0.30s before cut
+    tl.to(["#s2-pills", "#s2-badge-foam", "#s2-badge-wall"], { opacity: 0, duration: 0.25 }, 31.7);
+    renderFdtd(cFoam, "foam", 10, valFoam, barFoam);
+    renderFdtd(cWall, "mass_wall", 10, valWall, barWall);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s2-fdtd-wall"] = tl;
+  </script>
+</template>

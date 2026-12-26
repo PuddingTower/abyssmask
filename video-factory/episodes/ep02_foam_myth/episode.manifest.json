@@ -1,0 +1,78 @@
+{
+  "episode_id": "ep02_foam_myth",
+  "title": "贴满波浪海绵还是听清隔壁说话？2分钟听懂吸音和隔音的死结",
+  "aspect": "16:9",
+  "fps": 30,
+  "duration_s": 148.0,
+  "has_sub_150hz": true,
+  "headphone_buffer_s": 4.0,
+  "ab_window": { "start_s": 88.0, "end_s": 112.0, "bgm_db": "-inf" },
+  "acoustic_units": ["dB(Z)", "dB(A)", "dBFS", "STC", "R(f)", "α"],
+  "scenes": [
+    {
+      "id": "s1_hook",
+      "start_s": 0.0,
+      "end_s": 24.0,
+      "pill_fade_lead_s": 0.30,
+      "tags": ["开孔海绵 α=0.8", "穿墙衰减 <1.5 dB"],
+      "subtitles": [
+        { "start_s": 0.5, "end_s": 4.5, "text": "花三百块贴满波浪海绵，屋里确实没回声了。" },
+        { "start_s": 5.0, "end_s": 9.5, "text": "可隔壁电视和打呼声，几乎一分贝都没变小。" },
+        { "start_s": 10.2, "end_s": 15.0, "text": "问题不在胶没粘牢，在于你买的是吸音不是隔音。" },
+        { "start_s": 15.8, "end_s": 22.8, "text": "今天用波动方程和三组耳测，拆穿这个隔音死结。" }
+      ]
+    },
+    {
+      "id": "s2_fdtd_wall",
+      "start_s": 24.0,
+      "end_s": 56.0,
+      "pill_fade_lead_s": 0.30,
+      "tags": ["2D 波动方程", "多孔吸声 vs 质量定律"],
+      "subtitles": [
+        { "start_s": 25.0, "end_s": 31.0, "text": "吸音棉靠孔隙摩擦吃掉反射，只管屋里不回音。" },
+        { "start_s": 32.0, "end_s": 38.5, "text": "隔壁声波撞上来时，疏松海绵几乎直接放它穿墙。" },
+        { "start_s": 39.5, "end_s": 46.5, "text": "真正挡住穿墙能量，靠的是墙体面密度质量定律。" },
+        { "start_s": 47.5, "end_s": 54.5, "text": "密度差百倍形成声阻抗反射，声压才被挡在门外。" }
+      ]
+    },
+    {
+      "id": "s3_gap_math",
+      "start_s": 56.0,
+      "end_s": 84.0,
+      "pill_fade_lead_s": 0.30,
+      "tags": ["STC 50 dB 墙体", "1% 门缝跌至 20 dB"],
+      "subtitles": [
+        { "start_s": 57.0, "end_s": 63.0, "text": "更扎心的是：门底留一条两毫米缝隙就全白搭。" },
+        { "start_s": 64.0, "end_s": 70.5, "text": "百分之一的漏缝，会把五十dB墙拉崩到二十。" },
+        { "start_s": 71.5, "end_s": 78.0, "text": "声波遇到窄缝发生衍射，高频人声整股灌进卧室。" },
+        { "start_s": 78.8, "end_s": 83.2, "text": "接下来二十四秒，戴上耳机亲自听三组物理实测。" }
+      ]
+    },
+    {
+      "id": "s4_ab_blind",
+      "start_s": 84.0,
+      "end_s": 112.0,
+      "pill_fade_lead_s": 0.30,
+      "tags": ["4秒戴耳机校准", "等增益 A/B/C 盲测"],
+      "subtitles": [
+        { "start_s": 84.2, "end_s": 87.8, "text": "请戴上耳机，四秒后听三组零裁剪等增益实测。" },
+        { "start_s": 88.2, "end_s": 94.3, "text": "A组裸墙加两毫米门缝：混响大，人声透得清楚。" },
+        { "start_s": 96.7, "end_s": 102.8, "text": "B组贴满五厘米海绵：回声没了，隔壁照样听清。" },
+        { "start_s": 105.2, "end_s": 111.3, "text": "C组只封死两毫米门缝：人声高频瞬间塌下去。" }
+      ]
+    },
+    {
+      "id": "s5_outro",
+      "start_s": 112.0,
+      "end_s": 148.0,
+      "pill_fade_lead_s": 0.30,
+      "tags": ["GB 55038-2025", "静界 AbyssMask"],
+      "subtitles": [
+        { "start_s": 113.0, "end_s": 119.5, "text": "租房别交智商税，先花二十块把门缝胶条封死。" },
+        { "start_s": 120.5, "end_s": 127.5, "text": "海绵只减回声不隔邻居，隔音要看气密与面密度。" },
+        { "start_s": 128.5, "end_s": 135.5, "text": "剩下的低频穿墙震动，交给静界纯代码声景垫底。" },
+        { "start_s": 136.5, "end_s": 145.5, "text": "开源免费零广告，置顶链接可直接打开网页体验。" }
+      ]
+    }
+  ]
+}

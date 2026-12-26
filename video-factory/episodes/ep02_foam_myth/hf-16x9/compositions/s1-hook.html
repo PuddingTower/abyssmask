@@ -1,0 +1,198 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(1080px 640px at 50% 42%, rgba(28, 92, 114, 0.24), #060a10 78%);
+      font-family: "NocturneSC", "Inter", sans-serif;
+      color: #eaf2fa;
+      overflow: hidden;
+    }
+    .s1-header {
+      position: absolute;
+      left: 144px;
+      right: 144px;
+      top: 72px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .s1-title {
+      font-size: 46px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #eaf2fa;
+    }
+    .s1-title em {
+      font-style: normal;
+      color: #e85d4a;
+    }
+    .s1-pills {
+      display: flex;
+      gap: 16px;
+    }
+    .s1-pill {
+      padding: 10px 22px;
+      border-radius: 999px;
+      font-size: 22px;
+      font-weight: 600;
+      background: rgba(11, 20, 34, 0.88);
+      border: 1px solid rgba(130, 180, 210, 0.35);
+      color: #67d8ef;
+    }
+    .s1-pill.warn {
+      border-color: rgba(232, 93, 74, 0.55);
+      color: #f5ba6a;
+    }
+    .s1-stage {
+      position: absolute;
+      left: 144px;
+      top: 172px;
+      width: 1632px;
+      height: 700px;
+      border-radius: 22px;
+      background: rgba(11, 20, 34, 0.78);
+      border: 1px solid rgba(130, 180, 210, 0.24);
+      overflow: hidden;
+    }
+    .s1-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .s1-verdict {
+      position: absolute;
+      right: 52px;
+      bottom: 44px;
+      padding: 18px 28px;
+      border-radius: 16px;
+      background: rgba(6, 10, 16, 0.9);
+      border: 1px solid rgba(232, 93, 74, 0.5);
+      font-size: 26px;
+      font-weight: 600;
+      color: #eaf2fa;
+    }
+    .s1-verdict span {
+      color: #e85d4a;
+      font-family: "JetBrains Mono", monospace;
+    }
+  </style>
+  <div id="root" data-composition-id="s1-hook" data-width="1920" data-height="1080" data-duration="24">
+    <div class="s1-header">
+      <div id="s1-title" class="s1-title">贴满波浪海绵，为何还是<em>听清隔壁</em>？</div>
+      <div id="s1-pills" class="s1-pills">
+        <div class="s1-pill">开孔海绵 α=0.8</div>
+        <div class="s1-pill warn">穿墙衰减 &lt;1.5 dB</div>
+      </div>
+    </div>
+
+    <div class="s1-stage">
+      <svg class="s1-svg" viewBox="0 0 1632 700" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="s1-wall-grad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#1c2f45" />
+            <stop offset="100%" stop-color="#2b4561" />
+          </linearGradient>
+          <radialGradient id="s1-coral-glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="rgba(232,93,74,0.45)" />
+            <stop offset="100%" stop-color="rgba(232,93,74,0)" />
+          </radialGradient>
+        </defs>
+
+        <!-- Room grid lines -->
+        <g stroke="rgba(130,180,210,0.09)" stroke-width="1">
+          <line x1="0" y1="140" x2="1632" y2="140" />
+          <line x1="0" y1="280" x2="1632" y2="280" />
+          <line x1="0" y1="420" x2="1632" y2="420" />
+          <line x1="0" y1="560" x2="1632" y2="560" />
+          <line x1="408" y1="0" x2="408" y2="700" />
+          <line x1="1224" y1="0" x2="1224" y2="700" />
+        </g>
+
+        <!-- Room floor & ceiling -->
+        <rect x="64" y="60" width="1504" height="560" rx="12" fill="none" stroke="#82b4d2" stroke-opacity="0.35" stroke-width="2" />
+        <text x="108" y="114" fill="#9cb2c8" font-size="24" font-weight="600">隔壁房间 · 电视/说话声源</text>
+        <text x="900" y="114" fill="#67d8ef" font-size="24" font-weight="600">你的卧室 · 贴满 5cm 波浪海绵</text>
+
+        <!-- Neighbor speaker icon -->
+        <circle cx="290" cy="360" r="110" fill="url(#s1-coral-glow)" />
+        <rect x="242" y="292" width="84" height="136" rx="14" fill="#132236" stroke="#e85d4a" stroke-width="3" />
+        <circle cx="284" cy="336" r="18" fill="none" stroke="#e85d4a" stroke-width="3" />
+        <circle cx="284" cy="390" r="26" fill="none" stroke="#e85d4a" stroke-width="3" />
+
+        <!-- Neighbor sound wavefronts traveling right -->
+        <g id="s1-waves-left" fill="none" stroke="#e85d4a" stroke-width="4" stroke-linecap="round">
+          <path d="M 390 270 A 130 130 0 0 1 390 450" opacity="0.92" />
+          <path d="M 465 225 A 195 195 0 0 1 465 495" opacity="0.78" />
+          <path d="M 545 180 A 260 260 0 0 1 545 540" opacity="0.65" />
+          <path d="M 630 140 A 325 325 0 0 1 630 580" opacity="0.52" />
+        </g>
+
+        <!-- Partition wall + 5cm pyramid foam layer -->
+        <rect x="752" y="60" width="46" height="560" fill="url(#s1-wall-grad)" stroke="#82b4d2" stroke-width="2" />
+        <!-- Foam wedges on listener side -->
+        <path
+          id="s1-foam"
+          d="M 798 84 L 832 104 L 798 124 L 832 144 L 798 164 L 832 184 L 798 204 L 832 224 L 798 244 L 832 264 L 798 284 L 832 304 L 798 324 L 832 344 L 798 364 L 832 384 L 798 404 L 832 424 L 798 444 L 832 464 L 798 484 L 832 504 L 798 524 L 832 544 L 798 564 L 832 584 L 798 604 Z"
+          fill="#2d3b4e"
+          stroke="#f5ba6a"
+          stroke-width="2"
+        />
+
+        <!-- Indoor reflection absorbed by foam (cyan) -->
+        <g id="s1-reverb-cut" fill="none" stroke="#67d8ef" stroke-width="3" stroke-dasharray="10 8">
+          <path d="M 1140 210 L 842 250 L 940 278" />
+          <circle cx="842" cy="250" r="10" fill="#67d8ef" opacity="0.7" />
+        </g>
+        <text id="s1-reverb-txt" x="900" y="196" fill="#67d8ef" font-size="22" font-weight="600">
+          室内回声被吸收 (RT60: 0.85s → 0.20s)
+        </text>
+
+        <!-- Transmitted waves passing straight through into listener room -->
+        <g id="s1-waves-right" fill="none" stroke="#e85d4a" stroke-width="4" stroke-linecap="round">
+          <path d="M 885 260 A 150 150 0 0 1 885 460" opacity="0.88" />
+          <path d="M 985 215 A 220 220 0 0 1 985 505" opacity="0.74" />
+          <path d="M 1090 175 A 290 290 0 0 1 1090 545" opacity="0.60" />
+          <path d="M 1200 145 A 350 350 0 0 1 1200 575" opacity="0.48" />
+        </g>
+
+        <!-- Listener bed silhouette -->
+        <g transform="translate(1285, 360)">
+          <rect x="0" y="72" width="210" height="44" rx="10" fill="#132236" stroke="#82b4d2" stroke-width="2.5" />
+          <rect x="14" y="42" width="56" height="30" rx="12" fill="#1e3652" stroke="#67d8ef" stroke-width="2" />
+          <circle cx="88" cy="40" r="22" fill="#1b3048" stroke="#eaf2fa" stroke-width="2.5" />
+          <text x="16" y="152" fill="#9cb2c8" font-size="22">床头耳位 · 依旧清晰</text>
+        </g>
+      </svg>
+
+      <div id="s1-verdict" class="s1-verdict">
+        核心真相：吸音 ≠ 隔音 · 海绵实测穿墙仅降 <span>1.05 dB</span>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s1-title", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.7, ease: "power3.out" }, 0.2);
+    tl.fromTo("#s1-pills", { opacity: 0, y: -12 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 0.4);
+    tl.fromTo("#s1-foam", { opacity: 0 }, { opacity: 1, duration: 1.0, ease: "power2.out" }, 1.2);
+    tl.fromTo(
+      "#s1-waves-left",
+      { x: -18, opacity: 0.45 },
+      { x: 26, opacity: 1, duration: 2.0, repeat: 10, yoyo: true, ease: "sine.inOut" },
+      0.5,
+    );
+    tl.fromTo("#s1-reverb-cut", { opacity: 0 }, { opacity: 1, duration: 0.8 }, 3.2);
+    tl.fromTo("#s1-reverb-txt", { opacity: 0 }, { opacity: 1, duration: 0.8 }, 3.2);
+    tl.fromTo(
+      "#s1-waves-right",
+      { x: -20, opacity: 0 },
+      { x: 24, opacity: 0.95, duration: 2.0, repeat: 8, yoyo: true, ease: "sine.inOut" },
+      5.2,
+    );
+    tl.fromTo("#s1-verdict", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.8, ease: "power3.out" }, 10.2);
+    // Fade floating pills and callout card 0.30s before cut (zero ghosting)
+    tl.to(["#s1-pills", "#s1-verdict"], { opacity: 0, duration: 0.25, ease: "power2.in" }, 23.7);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s1-hook"] = tl;
+  </script>
+</template>

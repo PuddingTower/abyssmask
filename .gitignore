@@ -18,6 +18,14 @@ preview-shots/
 tools/
 .gemlatch/
 .mcp-trash/
+video-factory/**/build/
+video-factory/**/assets/fonts/*.ttf
+video-factory/**/shots/
+video-factory/**/critique/
+video-factory/**/dist/
+video-factory/**/.hyperframes/
+__pycache__/
+*.pyc
 *.mp4
 *.m4a
 *.wav
