@@ -15,11 +15,19 @@
 import {
   DEFAULT_ROOM_PROPS,
   normalizeSceneId,
+  type CameraPresetId,
+  type CameraPresetMeta,
+  type GpuQualityTier,
+  type GpuTelemetrySnapshot,
   type PodSceneId,
+  type ProjectedHotspotPin,
   type RoomPropsState,
+  type RoomSwitchKey,
   type SceneId,
   type SleepVisualCompilerLog,
-  type VisualControlState
+  type SleepVisualDebugBridge,
+  type VisualControlState,
+  type VisualEngineApi
 } from '../types';
 import { COMMON_GLSL } from './shaders/common.glsl';
 
@@ -555,11 +563,13 @@ const SCENE_INDEX_MAP: Record<PodSceneId, number> = {
 
 export interface LowPowerShaderEngineOptions extends Partial<VisualControlState> {
   onBlankCanvasTap?: () => void;
+  onTelemetry?: (snapshot: GpuTelemetrySnapshot) => void;
 }
 
-export class LowPowerShaderEngine {
+export class LowPowerShaderEngine implements VisualEngineApi {
   private readonly canvas: HTMLCanvasElement;
   private readonly onBlankCanvasTapCb?: () => void;
+  private readonly onTelemetryCb?: (snapshot: GpuTelemetrySnapshot) => void;
   private gl: WebGL2RenderingContext | null = null;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
@@ -583,22 +593,33 @@ export class LowPowerShaderEngine {
   private rendererLabel = 'WebGL2-2.5D-Eco';
   private isDisposed = false;
   private rafId: number | null = null;
+  private idleTimerId: number | null = null;
   private originTimeMs = typeof performance !== 'undefined' ? performance.now() : 0;
   private lastRenderMs = -Infinity;
+  private lastPerfFrameMs = -Infinity;
+  private lastTelemetryEmitMs = -Infinity;
+  private smoothedFps = 0;
+  private smoothedFrameTimeMs = 0;
+  private currentDpr = 1.0;
   private pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+  private isCanvasOffscreen = false;
 
   private resizeObserver: ResizeObserver | null = null;
+  private intersectionObserver: IntersectionObserver | null = null;
   private readonly boundResize: () => void;
   private readonly boundVisChange: () => void;
   private readonly boundPointerUp: () => void;
   private readonly boundTick: (nowMs: number) => void;
+  private readonly debugBridge: SleepVisualDebugBridge;
 
   constructor(canvas: HTMLCanvasElement, options?: LowPowerShaderEngineOptions) {
     this.canvas = canvas;
     this.onBlankCanvasTapCb = options?.onBlankCanvasTap;
+    this.onTelemetryCb = options?.onTelemetry;
     if (options) {
-      const { onBlankCanvasTap: _t, ...rest } = options;
+      const { onBlankCanvasTap: _t, onTelemetry: _m, ...rest } = options;
       void _t;
+      void _m;
       this.state = { ...this.state, ...rest };
       if (rest.roomProps) {
         this.roomProps = { ...this.roomProps, ...rest.roomProps };
@@ -629,7 +650,46 @@ export class LowPowerShaderEngine {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(this.canvas);
     }
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const off = !entry.isIntersecting && entry.intersectionRatio <= 0.001;
+          if (off !== this.isCanvasOffscreen) {
+            this.isCanvasOffscreen = off;
+            if (off) this.stopLoop();
+            else this.syncSchedule(true);
+          }
+        },
+        { threshold: [0, 0.01] }
+      );
+      this.intersectionObserver.observe(this.canvas);
+    }
     this.canvas.addEventListener('click', this.boundPointerUp);
+
+    this.debugBridge = {
+      seekFrame: () => {
+        this.renderFrame(typeof performance !== 'undefined' ? performance.now() : 0, false);
+      },
+      setSeekLock: () => undefined,
+      resumeLive: () => this.syncSchedule(true),
+      setFixedResolution: () => undefined,
+      setCameraPose: () => undefined,
+      setState: (partial: Partial<VisualControlState>) => this.setState(partial),
+      setRoomProps: (partial: Partial<RoomPropsState>) => this.setRoomProps(partial),
+      getCompilerLog: () => this.getCompilerLog(),
+      setGpuQuality: (tier: GpuQualityTier) => this.setGpuQuality(tier),
+      setCameraPreset: (presetId: CameraPresetId, immediate?: boolean) =>
+        this.setCameraPreset(presetId, immediate),
+      resetCamera: (immediate?: boolean) => this.resetCameraView(immediate),
+      getTelemetry: () => this.getTelemetry(),
+      getCameraPresets: () => this.getActivePodPresets()
+    };
+
+    if (typeof window !== 'undefined') {
+      window.__sleepVisual = this.debugBridge;
+    }
 
     this.syncSchedule(true);
   }
@@ -726,28 +786,96 @@ export class LowPowerShaderEngine {
     this.syncSchedule(true);
   }
 
+  public setClockDisplay(clockText: string, stageTag: string): void {
+    this.setRoomProps({ clockText, stageTag });
+  }
+
+  public setGpuQuality(_tier: GpuQualityTier): void {
+    void _tier;
+  }
+
+  public getGpuQuality(): GpuQualityTier {
+    return 'eco';
+  }
+
+  public setCameraPreset(_presetId: CameraPresetId, _immediate?: boolean): void {
+    void _presetId;
+    void _immediate;
+  }
+
+  public cycleCameraPreset(): CameraPresetId | null {
+    return null;
+  }
+
+  public resetCameraView(_immediate?: boolean): void {
+    void _immediate;
+  }
+
+  public focusHotspot(_key: RoomSwitchKey): boolean {
+    void _key;
+    return false;
+  }
+
+  public getActivePodPresets(): readonly CameraPresetMeta[] {
+    return [];
+  }
+
+  public getProjectedHotspots(): readonly ProjectedHotspotPin[] {
+    return [];
+  }
+
+  public getTelemetry(): GpuTelemetrySnapshot {
+    const activeSceneId: PodSceneId =
+      this.state.morphMix >= 0.5
+        ? normalizeSceneId(this.state.secondaryScene as SceneId)
+        : normalizeSceneId(this.state.scene as SceneId);
+    const targetFps = this.getEffectiveFps();
+    return {
+      mode: 'shader25d',
+      gpuQuality: 'eco',
+      podId: activeSceneId,
+      drawCalls: targetFps > 0 ? 1 : 0,
+      triangles: targetFps > 0 ? 1 : 0,
+      geometries: 0,
+      textures: 0,
+      programs: this.program ? 1 : 0,
+      fps: targetFps === 0 ? 0 : Math.round(this.smoothedFps * 10) / 10,
+      targetFps,
+      dpr: Math.round(this.currentDpr * 100) / 100,
+      canvasWidth: this.canvas.width,
+      canvasHeight: this.canvas.height,
+      postPasses: 0,
+      frameTimeMs: Math.round(this.smoothedFrameTimeMs * 100) / 100
+    };
+  }
+
   public resize(): void {
     if (this.isDisposed) return;
     // Ultra-low-power DPR budget: <= 1.0 in vivid, <= 0.75 in dim!
     const maxDpr = this.state.dimming <= 0.25 ? 0.75 : 1.0;
     const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, maxDpr);
+    this.currentDpr = dpr;
     const w = Math.max(2, Math.round((this.canvas.clientWidth || 960) * dpr));
     const h = Math.max(2, Math.round((this.canvas.clientHeight || 540) * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+      this.lastPerfFrameMs = -Infinity;
+      this.smoothedFps = 0;
     }
-    this.renderFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+    this.renderFrame(typeof performance !== 'undefined' ? performance.now() : 0, false);
   }
 
-  private renderFrame(nowMs: number): void {
+  private renderFrame(nowMs: number, isRafTick = false): void {
     const gl = this.gl;
     if (!gl || !this.program || !this.vao) return;
+    const tStart = typeof performance !== 'undefined' ? performance.now() : 0;
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     if (this.state.dimming <= 0.001) {
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
+      this.smoothedFps = 0;
       return;
     }
 
@@ -781,12 +909,52 @@ export class LowPowerShaderEngine {
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
+
+    if (typeof performance !== 'undefined') {
+      const endMs = performance.now();
+      const cpuMs = Math.max(0, endMs - tStart);
+      this.smoothedFrameTimeMs =
+        this.smoothedFrameTimeMs === 0 ? cpuMs : this.smoothedFrameTimeMs * 0.85 + cpuMs * 0.15;
+      if (isRafTick) {
+        if (this.lastPerfFrameMs > 0) {
+          const dt = endMs - this.lastPerfFrameMs;
+          if (dt >= 8 && dt < 2000) {
+            const instFps = Math.min(60, 1000 / dt);
+            this.smoothedFps =
+              this.smoothedFps === 0 ? instFps : this.smoothedFps * 0.82 + instFps * 0.18;
+          }
+        }
+        this.lastPerfFrameMs = endMs;
+      }
+      if (this.onTelemetryCb && endMs - this.lastTelemetryEmitMs >= 1000) {
+        this.lastTelemetryEmitMs = endMs;
+        this.onTelemetryCb(this.getTelemetry());
+      }
+    }
   }
 
   private getEffectiveFps(): number {
-    if (this.pageHidden || this.state.dimming <= 0.001 || this.state.fpsCap <= 0) return 0;
+    if (this.pageHidden || this.isCanvasOffscreen || this.state.dimming <= 0.001 || this.state.fpsCap <= 0) {
+      return 0;
+    }
     if (this.state.dimming <= 0.25) return 10;
     return 20;
+  }
+
+  private scheduleNext(fps: number): void {
+    if (this.isDisposed || typeof window === 'undefined') return;
+    if (this.rafId !== null || this.idleTimerId !== null) return;
+    if (fps > 0 && fps <= 15) {
+      const delayMs = Math.max(16, Math.floor(1000 / fps - 10));
+      this.idleTimerId = window.setTimeout(() => {
+        this.idleTimerId = null;
+        if (!this.isDisposed && this.rafId === null) {
+          this.rafId = window.requestAnimationFrame(this.boundTick);
+        }
+      }, delayMs);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.boundTick);
+    }
   }
 
   private syncSchedule(forceNow: boolean): void {
@@ -802,15 +970,19 @@ export class LowPowerShaderEngine {
       this.renderFrame(now);
       this.lastRenderMs = now;
     }
-    if (this.rafId === null && typeof window !== 'undefined') {
-      this.rafId = window.requestAnimationFrame(this.boundTick);
-    }
+    this.scheduleNext(fps);
   }
 
   private stopLoop(): void {
-    if (this.rafId !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (typeof window !== 'undefined') {
+      if (this.rafId !== null) {
+        window.cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      if (this.idleTimerId !== null) {
+        window.clearTimeout(this.idleTimerId);
+        this.idleTimerId = null;
+      }
     }
   }
 
@@ -825,9 +997,9 @@ export class LowPowerShaderEngine {
     const minMs = 1000 / fps;
     if (nowMs - this.lastRenderMs >= minMs - 2) {
       this.lastRenderMs = nowMs;
-      this.renderFrame(nowMs);
+      this.renderFrame(nowMs, true);
     }
-    this.rafId = window.requestAnimationFrame(this.boundTick);
+    this.scheduleNext(fps);
   }
 
   public dispose(): void {
@@ -836,7 +1008,14 @@ export class LowPowerShaderEngine {
     this.stopLoop();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    if (typeof window !== 'undefined') window.removeEventListener('resize', this.boundResize);
+    this.intersectionObserver?.disconnect();
+    this.intersectionObserver = null;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.boundResize);
+      if (window.__sleepVisual === this.debugBridge) {
+        delete window.__sleepVisual;
+      }
+    }
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.boundVisChange);
     this.canvas.removeEventListener('click', this.boundPointerUp);
 

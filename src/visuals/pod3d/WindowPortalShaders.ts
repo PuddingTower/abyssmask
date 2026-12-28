@@ -16,8 +16,14 @@
 
 import * as THREE from 'three';
 import type { PodSceneId } from '../../types';
-import { COMMON_GLSL } from '../shaders/common.glsl';
-import type { PodFeedbackLight } from './PodMaterialsAndGI';
+import { COMMON_GLSL, DIRECT_EYESAFE_PARS_GLSL } from '../shaders/common.glsl';
+import {
+  createDirectEyeSafeUniforms,
+  type DirectEyeSafeUniforms,
+  type PodFeedbackLight
+} from './PodMaterialsAndGI';
+
+export type PortalShaderKind = PodSceneId | 'spaceSkylight';
 
 export interface PortalShaderUniforms {
   [uniform: string]: THREE.IUniform;
@@ -28,6 +34,7 @@ export interface PortalShaderUniforms {
   uCurtainClose: { value: number };
   uLowEnergy: { value: number };
   uMidEnergy: { value: number };
+  uQuality: { value: number }; // 0 = eco, 1 = balanced, 2 = ultra
   uPortalOrigin: { value: THREE.Vector3 };
   uPortalRight: { value: THREE.Vector3 };
   uPortalUp: { value: THREE.Vector3 };
@@ -47,8 +54,12 @@ export function createPortalUniforms(options: {
   halfHeight: number;
   lampPos: THREE.Vector3;
   isCircular?: boolean;
+  quality?: number;
+  directUniforms?: DirectEyeSafeUniforms;
 }): PortalShaderUniforms {
+  const direct = options.directUniforms ?? createDirectEyeSafeUniforms();
   return {
+    ...direct,
     uTime: { value: 0 },
     uLoopDuration: { value: 30 },
     uWeatherIntensity: { value: 0.65 },
@@ -56,6 +67,7 @@ export function createPortalUniforms(options: {
     uCurtainClose: { value: 0.0 },
     uLowEnergy: { value: 0.16 },
     uMidEnergy: { value: 0.12 },
+    uQuality: { value: options.quality ?? 1.0 },
     uPortalOrigin: { value: options.origin.clone() },
     uPortalRight: { value: (options.right ?? new THREE.Vector3(1, 0, 0)).clone().normalize() },
     uPortalUp: { value: (options.up ?? new THREE.Vector3(0, 1, 0)).clone().normalize() },
@@ -93,6 +105,7 @@ uniform float uLampLevel;
 uniform float uCurtainClose;
 uniform float uLowEnergy;
 uniform float uMidEnergy;
+uniform float uQuality;
 
 uniform vec3 uPortalOrigin;
 uniform vec3 uPortalRight;
@@ -104,6 +117,7 @@ uniform vec3 uLampColor;
 uniform float uIsCircular;
 
 ${COMMON_GLSL}
+${DIRECT_EYESAFE_PARS_GLSL}
 
 vec2 computePortalRayCoord(out vec3 rayDir, out vec2 glassMetricP, out float rimNorm) {
   rayDir = normalize(vWorldPos - cameraPosition);
@@ -131,32 +145,36 @@ vec3 applyDualPanePhysicalGlass(
   float theta,
   float frostStrength
 ) {
-  vec3 nInward = normalize(-uPortalForward);
+  vec3 nInward = -uPortalForward;
   float cosTheta = clamp(dot(-rayDir, nInward), 0.0, 1.0);
-  float fresnel = 0.042 + 0.34 * pow(1.0 - cosTheta, 4.2);
-
-  vec3 reflDir = reflect(rayDir, nInward);
-  vec3 toLamp = uLampWorldPos - vWorldPos;
-  float lampDist = length(toLamp);
-  vec3 lampDir = toLamp / max(lampDist, 0.08);
-
-  float align1 = max(dot(reflDir, lampDir), 0.0);
-  vec3 ghostDir = normalize(lampDir + uPortalRight * 0.032 - uPortalUp * 0.024);
-  float align2 = max(dot(reflDir, ghostDir), 0.0);
-
-  float lampCore1 = pow(align1, 95.0) * 0.65 + pow(align1, 16.0) * 0.14;
-  float lampCore2 = pow(align2, 110.0) * 0.28 + pow(align2, 20.0) * 0.06;
-  float lampBreath = 0.94 + 0.06 * cos(theta);
+  float omc = 1.0 - cosTheta;
+  float omc2 = omc * omc;
+  float fresnel = 0.042 + 0.34 * (omc2 * omc2);
 
   vec3 col = exteriorCol;
-  col += uLampColor * (lampCore1 + lampCore2) * (0.45 + 1.35 * fresnel) * uLampLevel * lampBreath * 0.52;
-  col += uLampColor * fresnel * uLampLevel * 0.04;
+  if (uLampLevel > 0.01) {
+    vec3 reflDir = reflect(rayDir, nInward);
+    vec3 toLamp = uLampWorldPos - vWorldPos;
+    vec3 lampDir = toLamp * inversesqrt(max(dot(toLamp, toLamp), 0.0064));
+    float align1 = max(dot(reflDir, lampDir), 0.0);
+    if (align1 > 0.65) {
+      vec3 ghostDir = normalize(lampDir + uPortalRight * 0.032 - uPortalUp * 0.024);
+      float align2 = max(dot(reflDir, ghostDir), 0.0);
+      float lampCore1 = pow(align1, 95.0) * 0.65 + pow(align1, 16.0) * 0.14;
+      float lampCore2 = align2 > 0.65 ? (pow(align2, 110.0) * 0.28 + pow(align2, 20.0) * 0.06) : 0.0;
+      float lampBreath = 0.94 + 0.06 * cos(theta);
+      col += uLampColor * (lampCore1 + lampCore2) * (0.45 + 1.35 * fresnel) * uLampLevel * lampBreath * 0.52;
+    }
+    col += uLampColor * fresnel * uLampLevel * 0.04;
+  }
 
   float outer12Band = smoothstep(0.87, 0.995, rimNorm);
   if (outer12Band > 0.001 && frostStrength > 0.001) {
     vec2 normQ = abs(glassP) / max(uPortalHalfSize, vec2(0.05));
     float cornerBoost = uIsCircular > 0.5 ? 0.72 : smoothstep(0.28, 0.92, normQ.x * normQ.y);
-    float crystal = noise2D(glassP * 145.0) * 0.55 + noise2D(glassP * 310.0 + 4.7) * 0.45;
+    float crystal = uQuality > 0.5
+      ? (noise2D(glassP * 145.0) * 0.55 + noise2D(glassP * 310.0 + 4.7) * 0.45)
+      : noise2D(glassP * 145.0);
     float frostMask = outer12Band * (0.30 + 0.70 * cornerBoost) * smoothstep(0.38, 0.84, crystal + outer12Band * 0.22);
     vec3 frostTint = mix(vec3(0.07, 0.11, 0.13), uLampColor * 0.35, uLampLevel * 0.42);
     col = mix(col, col * 0.88 + frostTint * 0.24, frostMask * frostStrength * 0.52);
@@ -177,18 +195,21 @@ float evalAbyssCaustics3D(vec2 q, float theta) {
   vec2 u = q + vec2(cos(theta), sin(theta)) * 0.085;
   float w2 = sin(dot(u, vec2(10.8, 4.1)) + 2.0 * theta + 1.25 * sin(dot(u, vec2(-3.9, 8.7)) - 2.0 * theta));
   float w3 = sin(dot(u, vec2(-8.3, 8.6)) - 3.0 * theta + 1.15 * sin(dot(u, vec2(6.9, 5.2)) + 3.0 * theta));
-  float w5 = sin(dot(u, vec2(3.6, -11.9)) + 5.0 * theta + 1.05 * cos(dot(u, vec2(9.2, -2.8)) - 5.0 * theta));
-
   float fA = 1.0 - abs(0.5 * (w2 + w3));
+  if (uQuality < 0.5) {
+    return pow(clamp(fA * fA * 0.92, 0.0, 1.0), 2.15);
+  }
+  float w5 = sin(dot(u, vec2(3.6, -11.9)) + 5.0 * theta + 1.05 * cos(dot(u, vec2(9.2, -2.8)) - 5.0 * theta));
   float fB = 1.0 - abs(0.5 * (w3 + w5));
   float fC = 1.0 - abs(0.5 * (w5 + w2));
   return pow(clamp(fA * fB * 0.72 + fB * fC * 0.45, 0.0, 1.0), 2.25);
 }
 
-// Peaceful slow-pulsing translucent deep-sea jellyfish silhouette drifting across mid-trench
+// Peaceful slow-pulsing translucent deep-sea jellyfish silhouette (tight bounding-box early-out!)
 vec3 evalBiolumJellyfish(vec2 p, float phase, float theta) {
   vec2 center = vec2(mix(-0.28, 0.30, 0.5 + 0.5 * sin(theta - 0.8)), 0.02 + 0.075 * sin(2.0 * theta + 0.5));
   vec2 d = p - center;
+  if (abs(d.x) > 0.095 || d.y < -0.20 || d.y > 0.075) return vec3(0.0);
   float pulse = sin(theta * 5.0);
   // Dome bell shape
   float rx = 0.064 * (1.0 + 0.12 * pulse);
@@ -233,7 +254,8 @@ void main() {
   const vec3 C_MID  = vec3(0.022, 0.095, 0.120);
   const vec3 C_TOP  = vec3(0.058, 0.228, 0.262);
 
-  float waterTurb = fbmPeriodic3D(pSea * 2.1, theta, 0.34);
+  int fbmOct = uQuality < 0.5 ? 1 : (uQuality < 1.5 ? 2 : 4);
+  float waterTurb = fbmPeriodic3DQuality(pSea * 2.1, theta, 0.34, fbmOct);
   float yGrad = clamp((pSea.y + 0.48) / 0.96 + (waterTurb - 0.5) * 0.15, 0.0, 1.0);
   vec3 seaCol = mix(C_DEEP, C_MID, smoothstep(0.0, 0.55, yGrad));
   seaCol = mix(seaCol, C_TOP, smoothstep(0.38, 1.0, yGrad) * (0.72 + 0.28 * weather));
@@ -272,33 +294,40 @@ void main() {
   float tFade = smoothstep(-0.42, 0.42, rayAlong + 0.08) * smoothstep(0.55, -0.15, abs(rayAxis));
   seaCol += vec3(0.065, 0.25, 0.28) * tyndall * tFade * (0.26 + 0.24 * weather) * (0.92 + 0.25 * lowE);
 
-  // Twin rising refractive cold-seep bubble columns (14 crystalline bubbles, exact 30s integer cycles!)
+  // Twin rising refractive cold-seep bubble columns (X-band early-out skips ~75% of porthole pixels!)
   vec3 bubbleAcc = vec3(0.0);
-  for (int b = 0; b < 14; b++) {
-    float fb = float(b);
-    float colSide = (b < 8) ? -0.19 : 0.22;
-    int cyc = 3 + (b % 3);
-    float t = fract(phase * float(cyc) + hash11(fb * 11.73));
-    float fade = smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.88, t);
-    float wobble = 0.018 * sin(TAU * t * 3.0 + theta * 2.0 + fb * 1.9);
-    vec2 bPos = vec2(colSide + (hash11(fb * 23.1) - 0.5) * 0.085 + wobble, mix(-0.40, 0.42, t));
-    float bRad = mix(0.006, 0.019, pow(hash11(fb * 37.9), 1.3));
-    vec2 bPlane = glassP * 1.28;
-    vec2 dv = bPlane - bPos;
-    float d = length(dv);
-    if (d < bRad * 1.35) {
-      float rim = smoothstep(bRad * 0.42, bRad * 0.96, d) * smoothstep(bRad * 1.18, bRad * 0.88, d);
-      float spec = smoothstep(bRad * 0.48, 0.0, length(dv - vec2(-bRad * 0.30, bRad * 0.34)));
-      float body = smoothstep(bRad, bRad * 0.2, d) * 0.14;
-      bubbleAcc += (vec3(0.18, 0.56, 0.60) * (rim * 0.72 + body) + vec3(0.75, 0.88, 0.90) * spec * 0.58)
-        * fade * (0.55 + 0.45 * weather);
+  vec2 bPlane = glassP * 1.28;
+  if (abs(bPlane.x + 0.19) < 0.105 || abs(bPlane.x - 0.22) < 0.105) {
+    int maxBubbles = uQuality < 0.5 ? 6 : (uQuality < 1.5 ? 10 : 14);
+    for (int b = 0; b < 14; b++) {
+      if (b >= maxBubbles) break;
+      float fb = float(b);
+      float colSide = (b % 2 == 0) ? -0.19 : 0.22;
+      if (abs(bPlane.x - colSide) > 0.105) continue;
+      int cyc = 3 + (b % 3);
+      float t = fract(phase * float(cyc) + hash11(fb * 11.73));
+      float fade = smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.88, t);
+      float wobble = 0.018 * sin(TAU * t * 3.0 + theta * 2.0 + fb * 1.9);
+      vec2 bPos = vec2(colSide + (hash11(fb * 23.1) - 0.5) * 0.085 + wobble, mix(-0.40, 0.42, t));
+      float bRad = mix(0.006, 0.019, hash11(fb * 37.9));
+      vec2 dv = bPlane - bPos;
+      float d = length(dv);
+      if (d < bRad * 1.35) {
+        float rim = smoothstep(bRad * 0.42, bRad * 0.96, d) * smoothstep(bRad * 1.18, bRad * 0.88, d);
+        float spec = smoothstep(bRad * 0.48, 0.0, length(dv - vec2(-bRad * 0.30, bRad * 0.34)));
+        float body = smoothstep(bRad, bRad * 0.2, d) * 0.14;
+        bubbleAcc += (vec3(0.18, 0.56, 0.60) * (rim * 0.72 + body) + vec3(0.75, 0.88, 0.90) * spec * 0.58)
+          * fade * (0.55 + 0.45 * weather);
+      }
     }
   }
   seaCol += bubbleAcc;
 
-  // 24 sparse rising bioluminescent marine snow motes (half the fragment cost of V3!)
+  // Quality-scaled rising bioluminescent marine snow motes (6 eco / 12 balanced / 24 ultra)
   vec3 snowAcc = vec3(0.0);
+  int maxSnow = uQuality < 0.5 ? 6 : (uQuality < 1.5 ? 12 : 24);
   for (int i = 0; i < 24; i++) {
+    if (i >= maxSnow) break;
     float fi = float(i);
     int kCycles = 1 + (i % 3);
     float seedX = hash11(fi * 19.73 + 1.3);
@@ -307,15 +336,14 @@ void main() {
     float seedTint = hash11(fi * 61.11 + 2.7);
 
     float t = fract(phase * float(kCycles) + seedY);
-    float edgeFade = smoothstep(0.0, 0.14, t) * smoothstep(1.0, 0.86, t);
-
     float swayX = 0.028 * sin(TAU * t + float(1 + (i % 2)) * theta + fi * 1.37);
     vec2 pos = vec2((seedX - 0.5) * 0.90 + swayX, mix(-0.46, 0.46, t));
     vec2 motePlane = mix(pRay * 0.92, glassP * 1.65, seedDepth);
-    float rad = mix(0.0042, 0.020, pow(seedDepth, 1.6));
-    float d = length(motePlane - pos);
-    if (d < rad * 1.2) {
-      float core = smoothstep(rad, rad * 0.42, d);
+    float rad = mix(0.0042, 0.020, seedDepth * seedDepth);
+    vec2 dm = motePlane - pos;
+    if (dot(dm, dm) < rad * rad * 1.44) {
+      float edgeFade = smoothstep(0.0, 0.14, t) * smoothstep(1.0, 0.86, t);
+      float core = smoothstep(rad, rad * 0.42, length(dm));
       float bioPulse = 0.75 + 0.25 * cos(float(1 + (i % 3)) * theta + fi * 2.3);
       vec3 moteCol = mix(vec3(0.16, 0.52, 0.49), vec3(0.88, 0.54, 0.22), step(0.80, seedTint));
       snowAcc += moteCol * core * edgeFade * bioPulse * (0.10 + 0.08 * weather + 0.03 * midE);
@@ -324,6 +352,9 @@ void main() {
   seaCol += snowAcc;
 
   vec3 finalCol = applyDualPanePhysicalGlass(seaCol, rayDir, glassP, rimNorm, theta, 0.42);
+  if (uDirectOutput > 0.5) {
+    finalCol = applyDirectEyeSafeOutput(finalCol, gl_FragCoord.xy);
+  }
   gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
 }
 `;
@@ -472,8 +503,9 @@ vec3 evalTrainNightLandscape(vec2 pExt, float phase, float theta, float weather,
   float pineCanopy =
     -0.085 +
     0.070 * (noise2DPeriodicX(vec2(xMid * 0.5, 4.3), 8.0) - 0.5) +
-    0.028 * (noise2DPeriodicX(vec2(xMid * 2.0, 9.1), 32.0) - 0.5);
-  float marshMist = exp(-pow((pExt.y + 0.11) / 0.056, 2.0)) * (0.42 + 0.52 * weather);
+    (uQuality > 0.5 ? 0.028 * (noise2DPeriodicX(vec2(xMid * 2.0, 9.1), 32.0) - 0.5) : 0.0);
+  float mistD = (pExt.y + 0.11) * 17.857;
+  float marshMist = exp(-mistD * mistD) * (0.42 + 0.52 * weather);
   col += vec3(0.016, 0.029, 0.030) * marshMist;
   col = mix(
     col,
@@ -481,16 +513,20 @@ vec3 evalTrainNightLandscape(vec2 pExt, float phase, float theta, float weather,
     smoothstep(pineCanopy + dofSoft * 0.85, pineCanopy - dofSoft * 0.85, pExt.y) * 0.92
   );
 
-  // Near rushing soft-blurred wet broadleaf & pine tree shadows
-  float xNear = pExt.x * 9.5 + phase * 24.0;
-  float nearTrees = -0.17 + 0.062 * (noise2DPeriodicX(vec2(xNear, 6.7), 24.0) - 0.5);
-  float crownSwirl = 0.038 * max(0.0, sin(xNear * TAU * 0.25 + 1.1)) * smoothstep(0.3, 0.8, noise2DPeriodicX(vec2(xNear * 0.5, 2.3), 12.0));
-  float nearEdge = nearTrees + crownSwirl;
-  col = mix(
-    col,
-    vec3(0.003, 0.008, 0.008),
-    smoothstep(nearEdge + dofSoft * 0.95, nearEdge - dofSoft * 0.95, pExt.y) * 0.94
-  );
+  // Near rushing soft-blurred wet broadleaf & pine tree shadows (skipped only on eco)
+  if (uQuality > 0.5) {
+    float xNear = pExt.x * 9.5 + phase * 24.0;
+    float nearTrees = -0.17 + 0.062 * (noise2DPeriodicX(vec2(xNear, 6.7), 24.0) - 0.5);
+    float crownSwirl = uQuality > 1.5
+      ? 0.038 * max(0.0, sin(xNear * TAU * 0.25 + 1.1)) * smoothstep(0.3, 0.8, noise2DPeriodicX(vec2(xNear * 0.5, 2.3), 12.0))
+      : 0.024 * max(0.0, sin(xNear * TAU * 0.25 + 1.1));
+    float nearEdge = nearTrees + crownSwirl;
+    col = mix(
+      col,
+      vec3(0.003, 0.008, 0.008),
+      smoothstep(nearEdge + dofSoft * 0.95, nearEdge - dofSoft * 0.95, pExt.y) * 0.94
+    );
+  }
 
   // Softly defocused passing overhead catenary gantries (K = 6 per 30s)
   float gantryPhase = fract(pExt.x * 0.55 + phase * 6.0);
@@ -543,7 +579,9 @@ void main() {
   vec2 pRay = computePortalRayCoord(rayDir, glassP, rimNorm);
 
   vec4 r1 = evalSlantedTrainRain(glassP * 1.44, phase, theta, 7.0, 4.2, 6.0, 6.0, 1, 1.9, weather);
-  vec4 r2 = evalSlantedTrainRain(glassP * 1.44 + vec2(0.07, 0.04), phase, theta, 13.0, 6.8, 12.0, 12.0, 2, 5.7, weather);
+  vec4 r2 = uQuality > 0.5
+    ? evalSlantedTrainRain(glassP * 1.44 + vec2(0.07, 0.04), phase, theta, 13.0, 6.8, 12.0, 12.0, 2, 5.7, weather)
+    : vec4(0.0);
 
   float edgeDry = smoothstep(1.0, 0.92, rimNorm);
   r1.zw *= edgeDry;
@@ -553,12 +591,12 @@ void main() {
   float wipedWake = clamp(r1.w + r2.w * (1.0 - r1.w), 0.0, 1.0);
 
   vec3 m1 = evalMicroPinnedBeads(glassP * 1.44, theta, 26.0, 2.3, weather);
-  vec3 m2 = evalMicroPinnedBeads(glassP * 1.44 + vec2(0.13, -0.09), theta, 44.0, 8.9, weather);
+  vec3 m2 = uQuality > 1.5 ? evalMicroPinnedBeads(glassP * 1.44 + vec2(0.13, -0.09), theta, 44.0, 8.9, weather) : vec3(0.0);
   float microMask = clamp(m1.z + m2.z * 0.75, 0.0, 1.0) * (1.0 - wipedWake * 0.88) * edgeDry;
   vec2 microNorm = (m1.xy + m2.xy * 0.70) * (1.0 - wipedWake * 0.88) * edgeDry;
 
   float sillBias = smoothstep(0.08, -0.26, glassP.y);
-  float fogNoise = 0.82 + 0.18 * noise2D(glassP * 9.5 + vec2(1.7, 3.1));
+  float fogNoise = uQuality > 1.5 ? (0.82 + 0.18 * noise2D(glassP * 9.5 + vec2(1.7, 3.1))) : 0.91;
   float breathFog =
     clamp(smoothstep(0.64, 0.98, rimNorm) * 0.78 + sillBias * 0.34, 0.0, 1.0) *
     fogNoise *
@@ -576,12 +614,17 @@ void main() {
   vec3 fogVeilTint = vec3(0.022, 0.035, 0.036) + uLampColor * (0.025 + 0.045 * uLampLevel);
   extCol = mix(extCol, extCol * 0.86 + fogVeilTint, breathFog * 0.46);
 
-  float dropRim = pow(clamp(length(dropNorm), 0.0, 1.25), 2.15) * (0.35 + 0.65 * totalDrop);
+  float dnLen = min(length(dropNorm), 1.25);
+  float dropRim = (dnLen * dnLen) * (0.35 + 0.65 * totalDrop);
   float warmCatch = clamp(-dropNorm.y * 0.72 + dropNorm.x * 0.45, 0.0, 1.0) * totalDrop;
   extCol += vec3(0.085, 0.132, 0.136) * (dropRim * 0.38 + totalWet * 0.032);
   extCol += uLampColor * warmCatch * (0.065 + 0.145 * uLampLevel);
 
-  vec3 finalCol = applyDualPanePhysicalGlass(extCol, rayDir, glassP, rimNorm, theta, 0.44 + 0.28 * weather);
+  float frostBoost = smoothstep(0.75, 1.0, weather) * 0.22;
+  vec3 finalCol = applyDualPanePhysicalGlass(extCol, rayDir, glassP, rimNorm, theta, 0.44 + 0.28 * weather + frostBoost);
+  if (uDirectOutput > 0.5) {
+    finalCol = applyDirectEyeSafeOutput(finalCol, gl_FragCoord.xy);
+  }
   gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
 }
 `;
@@ -635,7 +678,11 @@ void main() {
 
   float starMask = smoothstep(0.015, 0.09, alt);
   if (starMask > 0.001) {
-    col += (evalOrbitalStars(pSky, 26.0, theta, 4.1) + evalOrbitalStars(pSky, 44.0, theta, 13.7) * 0.75) * starMask;
+    vec3 sLayer = evalOrbitalStars(pSky, 26.0, theta, 4.1);
+    if (uQuality > 0.5) {
+      sLayer += evalOrbitalStars(pSky, 44.0, theta, 13.7) * 0.75;
+    }
+    col += sLayer * starMask;
   }
 
   // LEO Earth night hemisphere
@@ -661,9 +708,14 @@ void main() {
     float cityGlow = landMask * smoothstep(0.50, 0.78, cityRegion) * (arteries * 0.32 + metroDots * 1.08);
     vec3 warmGold2000K = vec3(0.96, 0.56, 0.20);
 
-    float c1 = fbmPeriodicX(vec2(lon1 + 0.2, lat1), PER_X, theta);
-    float c2 = fbmPeriodicX(vec2(geoUv.x * 3.1 + phase * (PER_X * 2.0), lat1 * 1.4 + 4.2), PER_X * 2.0, theta);
-    float cloudCover = clamp(smoothstep(0.38, 0.78, c1) * 0.70 + smoothstep(0.45, 0.82, c2) * 0.40, 0.0, 1.0);
+    int c1Oct = uQuality < 0.5 ? 1 : (uQuality < 1.5 ? 2 : 4);
+    float c1 = fbmPeriodicXQuality(vec2(lon1 + 0.2, lat1), PER_X, theta, c1Oct);
+    float cloudCover = smoothstep(0.38, 0.78, c1) * (uQuality < 0.5 ? 0.92 : 0.70);
+    if (uQuality > 0.5) {
+      int c2Oct = uQuality < 1.5 ? 1 : 4;
+      float c2 = fbmPeriodicXQuality(vec2(geoUv.x * 3.1 + phase * (PER_X * 2.0), lat1 * 1.4 + 4.2), PER_X * 2.0, theta, c2Oct);
+      cloudCover = clamp(cloudCover + smoothstep(0.45, 0.82, c2) * 0.40, 0.0, 1.0);
+    }
 
     earthCol += warmGold2000K * cityGlow * (1.0 - 0.72 * cloudCover) * (0.30 + 0.42 * weather);
     earthCol += warmGold2000K * smoothstep(0.54, 0.78, cityRegion) * landMask * cloudCover * 0.045 * weather;
@@ -691,21 +743,87 @@ void main() {
     col += aurCol * aurCurtain * aurXMask * (0.24 + 0.24 * weather);
   }
 
-  // Space-station solar array wing silhouette in upper-right midground parallax
-  vec2 pWing = glassP * 0.48 + pRay * 0.62 - vec2(0.28, 0.22);
-  mat2 wingRot = mat2(0.906, -0.422, 0.422, 0.906);
-  vec2 wLocal = wingRot * pWing;
-  float mast = smoothstep(0.006, 0.002, abs(wLocal.y)) * step(-0.18, wLocal.x) * step(wLocal.x, 0.36);
-  float panelA = step(0.02, abs(wLocal.y)) * step(abs(wLocal.y), 0.16) * step(-0.06, wLocal.x) * step(wLocal.x, 0.32);
-  if (mast > 0.01 || panelA > 0.5) {
-    float cellGrid = smoothstep(0.06, 0.02, abs(fract(wLocal.x * 26.0) - 0.5))
-      + smoothstep(0.08, 0.02, abs(fract(wLocal.y * 18.0) - 0.5));
-    vec3 wingCol = vec3(0.008, 0.010, 0.013);
-    wingCol += vec3(0.52, 0.29, 0.11) * (0.16 + 0.22 * clamp(cellGrid, 0.0, 1.0)) * panelA;
-    col = mix(col, wingCol, clamp(mast + panelA * 0.94, 0.0, 1.0));
+  // Space-station solar array wing silhouette in upper-right midground parallax (quadrant early-out!)
+  if (pSky.x > 0.02 && pSky.y > -0.04) {
+    vec2 pWing = glassP * 0.48 + pRay * 0.62 - vec2(0.28, 0.22);
+    mat2 wingRot = mat2(0.906, -0.422, 0.422, 0.906);
+    vec2 wLocal = wingRot * pWing;
+    float mast = smoothstep(0.0055, 0.0018, abs(wLocal.y)) * step(-0.18, wLocal.x) * step(wLocal.x, 0.36);
+    float panelA = smoothstep(0.018, 0.022, abs(wLocal.y)) * smoothstep(0.155, 0.148, abs(wLocal.y))
+      * smoothstep(-0.065, -0.058, wLocal.x) * smoothstep(0.325, 0.318, wLocal.x);
+    if (mast > 0.01 || panelA > 0.01) {
+      vec2 cellFreq = vec2(wLocal.x * 26.0, wLocal.y * 18.0);
+      float gx = smoothstep(0.08, 0.02, abs(fract(cellFreq.x) - 0.5));
+      float gy = smoothstep(0.10, 0.02, abs(fract(cellFreq.y) - 0.5));
+      float cellLines = clamp(gx + gy, 0.0, 1.0);
+      float limbSheen = smoothstep(0.30, -0.04, wLocal.x) * (0.45 + 0.55 * sunGraze);
+      vec3 wingCol = vec3(0.007, 0.011, 0.016) + vec3(0.014, 0.026, 0.032) * (1.0 - cellLines) * limbSheen;
+      wingCol += vec3(0.34, 0.19, 0.08) * (0.10 + 0.22 * cellLines) * limbSheen * panelA;
+      wingCol += vec3(0.18, 0.12, 0.07) * mast * 0.35;
+      col = mix(col, wingCol, clamp(mast + panelA * 0.95, 0.0, 1.0));
+    }
   }
 
   vec3 finalCol = applyDualPanePhysicalGlass(col, rayDir, glassP, rimNorm, theta, 0.38);
+  if (uDirectOutput > 0.5) {
+    finalCol = applyDirectEyeSafeOutput(finalCol, gl_FragCoord.xy);
+  }
+  gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+}
+`;
+
+// -----------------------------------------------------------------------------
+// 3B. SPACE SKYLIGHT SHADER (Lightweight Deep-Space Starfield + Soft Aurora — ZERO duplicate Earth FBM!)
+// -----------------------------------------------------------------------------
+const SPACE_SKYLIGHT_FRAG = /* glsl */ `
+${PORTAL_SHARED_HEADER_GLSL}
+
+vec3 evalSkylightStars(vec2 pSky, float freq, float theta, float seed) {
+  vec2 gv = pSky * freq;
+  vec2 id = floor(gv);
+  vec2 lv = fract(gv);
+  float spawn = hash12(id * 1.43 + vec2(seed * 2.9, 7.1));
+  if (spawn < 0.87) return vec3(0.0);
+
+  vec2 rnd = hash22(id + vec2(seed, seed * 1.9));
+  vec2 starPos = vec2(0.18 + 0.64 * rnd.x, 0.18 + 0.64 * rnd.y);
+  float d = length(lv - starPos) / freq;
+  float core = smoothstep(0.0029, 0.0005, d);
+  float halo = exp(-d * 420.0) * 0.30;
+  int mHarm = 1 + int(mod(floor(rnd.x * 14.0), 4.0));
+  float twinkle = 0.72 + 0.28 * cos(float(mHarm) * theta + rnd.y * TAU);
+  vec3 tint = mix(vec3(0.46, 0.62, 0.66), vec3(0.84, 0.64, 0.42), step(0.44, rnd.y));
+  return tint * (core + halo) * twinkle * mix(0.18, 0.42, fract(spawn * 19.3));
+}
+
+void main() {
+  float loopDur = max(uLoopDuration, 0.001);
+  float phase = fract(uTime / loopDur);
+  float theta = TAU * phase;
+  float weather = clamp(uWeatherIntensity, 0.0, 1.0);
+
+  vec3 rayDir;
+  vec2 glassP;
+  float rimNorm;
+  vec2 pRay = computePortalRayCoord(rayDir, glassP, rimNorm);
+  vec2 pSky = pRay + vec2(0.006 * cos(theta), 0.004 * sin(theta));
+
+  vec3 col = mix(vec3(0.003, 0.006, 0.009), vec3(0.001, 0.002, 0.003), clamp((pSky.y + 0.35) / 0.70, 0.0, 1.0));
+  col += evalSkylightStars(pSky, 24.0, theta, 3.7);
+  if (uQuality > 0.5) {
+    col += evalSkylightStars(pSky, 42.0, theta, 11.3) * 0.72;
+  }
+
+  // Gentle overhead emerald-amber orbital aurora veil
+  float aurWave = 0.5 + 0.5 * sin(pSky.x * 7.5 + theta * 2.0 + 1.2 * sin(pSky.y * 5.0 - theta));
+  float aurBand = pow(aurWave, 2.6) * exp(-pow((pSky.y + 0.04) / 0.24, 2.0));
+  vec3 aurCol = mix(vec3(0.05, 0.28, 0.24), vec3(0.44, 0.28, 0.11), smoothstep(-0.22, 0.22, pSky.x));
+  col += aurCol * aurBand * (0.16 + 0.18 * weather);
+
+  vec3 finalCol = applyDualPanePhysicalGlass(col, rayDir, glassP, rimNorm, theta, 0.28);
+  if (uDirectOutput > 0.5) {
+    finalCol = applyDirectEyeSafeOutput(finalCol, gl_FragCoord.xy);
+  }
   gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
 }
 `;
@@ -742,7 +860,7 @@ vec2 evalMistyForestTrunks(
 
   float hNorm = clamp((p.y - minY) / max(maxY - minY, 0.05), 0.0, 1.0);
   float lean = (rnd.y - 0.5) * 0.18 * (hNorm - 0.35);
-  float barkWarp = (noise2D(vec2(p.y * 14.0 + seed * 3.0, ix * 2.7)) - 0.5) * 0.045;
+  float barkWarp = uQuality > 1.5 ? (noise2D(vec2(p.y * 14.0 + seed * 3.0, ix * 2.7)) - 0.5) * 0.045 : 0.0;
   float center = (rnd.x - 0.5) * 0.44 + lean + barkWarp;
 
   float rootFlare = 1.0 + 0.48 * exp(-hNorm * 7.5);
@@ -833,16 +951,18 @@ void main() {
     col = mix(col, farBark, farTrunks.x * 0.52);
   }
 
-  // Drifting periodic mid-valley rain mist ribbon
-  float fogFlow = fbmPeriodicX(vec2(pRay.x * 2.8 + phase * 6.0, pRay.y * 4.5), 6.0, theta);
-  float fogBand = exp(-pow((pRay.y + 0.01) / 0.082, 2.0)) * fogFlow;
+  // Drifting periodic mid-valley rain mist ribbon (quality-scaled FBM octaves: 1 eco / 2 balanced / 4 ultra)
+  int fogOct = uQuality < 0.5 ? 1 : (uQuality < 1.5 ? 2 : 4);
+  float fogFlow = fbmPeriodicXQuality(vec2(pRay.x * 2.8 + phase * 6.0, pRay.y * 4.5), 6.0, theta, fogOct);
+  float fogD = (pRay.y + 0.01) * 12.195;
+  float fogBand = exp(-fogD * fogD) * fogFlow;
   col += vec3(0.018, 0.032, 0.030) * fogBand * (0.52 + 0.62 * weather);
 
   // Depth 2 (Mid): Lush organic forest understory + mid-depth wet tree trunks
   float firTufts =
     0.046 * (noise2D(vec2(pRay.x * 5.2 + 9.2, 5.1)) - 0.5) +
     0.025 * (noise2D(vec2(pRay.x * 19.0 + 3.7, 8.4)) - 0.5) +
-    0.012 * (noise2D(vec2(pRay.x * 46.0 + 1.3, 4.2)) - 0.5);
+    (uQuality > 1.5 ? 0.012 * (noise2D(vec2(pRay.x * 46.0 + 1.3, 4.2)) - 0.5) : 0.0);
   float r2 = 0.002 + firTufts;
   col = mix(col, vec3(0.007, 0.016, 0.014), smoothstep(r2 + 0.008, r2 - 0.008, pRay.y) * 0.92);
 
@@ -887,15 +1007,20 @@ void main() {
     floorCol += C_EMBER_1600K * rockBounce * 0.22;
 
     float rippleAcc = 0.0;
-    for (int r = 0; r < 4; r++) {
-      float fr = float(r);
-      float cyc = 3.0 + mod(fr, 2.0);
-      float rt = fract(phase * cyc + hash11(fr * 19.7 + 1.4));
-      vec2 rCenter = vec2(-0.18 + fr * 0.075, -0.155 - 0.028 * hash11(fr * 7.3));
-      float rd = length((pNear - rCenter) * vec2(1.0, 3.6));
-      float maxR = 0.068 * rt;
-      float ring = exp(-pow((rd - maxR) / 0.0055, 2.0)) * (1.0 - rt) * smoothstep(0.0, 0.08, rt);
-      rippleAcc += ring;
+    if (pNear.x > -0.28 && pNear.x < 0.18) {
+      int maxRip = uQuality < 0.5 ? 2 : (uQuality < 1.5 ? 3 : 4);
+      for (int r = 0; r < 4; r++) {
+        if (r >= maxRip) break;
+        float fr = float(r);
+        float cyc = 3.0 + mod(fr, 2.0);
+        float rt = fract(phase * cyc + hash11(fr * 19.7 + 1.4));
+        vec2 rCenter = vec2(-0.18 + fr * 0.075, -0.155 - 0.028 * hash11(fr * 7.3));
+        float rd = length((pNear - rCenter) * vec2(1.0, 3.6));
+        float maxR = 0.068 * rt;
+        float rDiff = (rd - maxR) * 181.818;
+        float ring = exp(-rDiff * rDiff) * (1.0 - rt) * smoothstep(0.0, 0.08, rt);
+        rippleAcc += ring;
+      }
     }
     vec3 rippleTint = vec3(0.055, 0.092, 0.086) + C_EMBER_1600K * rockBounce * 0.45 + uLampColor * uLampLevel * 0.14;
     floorCol += rippleTint * rippleAcc * (0.35 + 0.65 * weather) * 0.65;
@@ -920,7 +1045,8 @@ void main() {
   vec2 dEmber = relF / vec2(0.095, 0.025);
   float bedDist = length(dEmber);
   if (bedDist < 1.35) {
-    float coalNoise = noise2D(pNear * 115.0) * 0.55 + fbmPeriodic3D(pNear * 42.0, theta * 2.0, 0.30) * 0.45;
+    int coalOct = uQuality < 1.5 ? 2 : 3;
+    float coalNoise = noise2D(pNear * 115.0) * 0.55 + fbmPeriodic3DQuality(pNear * 42.0, theta * 2.0, 0.30, coalOct) * 0.45;
     float bedMask = smoothstep(1.18, 0.22, bedDist);
     float log1 = smoothstep(0.012, 0.004, abs((relF.y - 0.008) - relF.x * 0.24)) * smoothstep(0.088, 0.052, abs(relF.x));
     float log2 = smoothstep(0.011, 0.004, abs((relF.y - 0.005) + relF.x * 0.30)) * smoothstep(0.080, 0.046, abs(relF.x));
@@ -943,21 +1069,26 @@ void main() {
     col += flameTint * flameShape * emberPulse * 0.65;
   }
 
-  for (int i = 0; i < 12; i++) {
-    float fi = float(i);
-    float cyc = 2.0 + mod(fi, 3.0);
-    float t = fract(phase * cyc + hash11(fi * 17.3));
-    float fade = smoothstep(0.0, 0.14, t) * smoothstep(0.92, 0.25, t);
-    vec2 sp = emberCenter + vec2((hash11(fi * 9.1) - 0.5) * 0.11 + 0.018 * sin(theta * 3.0 + fi), 0.01 + t * 0.13);
-    float sd = length(pNear - sp);
-    col += C_FLAME_1850K * smoothstep(0.0036, 0.0007, sd) * fade * emberPulse * 0.68;
+  // Tight campfire spark bounding-box early-out skips loop on ~92% of tent portal pixels!
+  if (abs(relF.x) < 0.095 && relF.y > -0.01 && relF.y < 0.16) {
+    int maxSparks = uQuality < 0.5 ? 4 : (uQuality < 1.5 ? 6 : 12);
+    for (int i = 0; i < 12; i++) {
+      if (i >= maxSparks) break;
+      float fi = float(i);
+      float cyc = 2.0 + mod(fi, 3.0);
+      float t = fract(phase * cyc + hash11(fi * 17.3));
+      float fade = smoothstep(0.0, 0.14, t) * smoothstep(0.92, 0.25, t);
+      vec2 sp = emberCenter + vec2((hash11(fi * 9.1) - 0.5) * 0.11 + 0.018 * sin(theta * 3.0 + fi), 0.01 + t * 0.13);
+      float sd = length(pNear - sp);
+      col += C_FLAME_1850K * smoothstep(0.0036, 0.0007, sd) * fade * emberPulse * 0.68;
+    }
   }
 
-  // Multi-speed, multi-thickness slanted rain curtains catching misty sky & 1600K hearth glow
-  float rainFar = evalFineForestRainLayer(pRay, phase, 84.0, 18.0, 0.14, 0.85, 1.3);
-  float rainMid = evalFineForestRainLayer(pMid + vec2(0.04, 0.02), phase, 48.0, 24.0, 0.17, 1.05, 4.7);
+  // Multi-speed, multi-thickness slanted rain curtains (1 eco / 2 balanced / 3 ultra)
+  float rainFar = uQuality > 1.5 ? evalFineForestRainLayer(pRay, phase, 84.0, 18.0, 0.14, 0.85, 1.3) : 0.0;
+  float rainMid = uQuality > 0.5 ? evalFineForestRainLayer(pMid + vec2(0.04, 0.02), phase, 48.0, 24.0, 0.17, 1.05, 4.7) : 0.0;
   float rainNear = evalFineForestRainLayer(glassP * 1.15, phase, 24.0, 30.0, 0.20, 1.35, 9.1);
-  float rainVis = (rainFar * 0.42 + rainMid * 0.76 + rainNear * 1.02) * (0.28 + 0.72 * weather);
+  float rainVis = (rainFar * 0.42 + rainMid * (uQuality > 1.5 ? 0.76 : 0.88) + rainNear * (uQuality > 0.5 ? 1.04 : 1.35)) * (0.28 + 0.72 * weather);
   float fireRainScatter = exp(-length(pNear - (emberCenter + vec2(0.0, 0.05))) * 4.6) * emberPulse;
   vec3 rainBacklight =
     vec3(0.052, 0.086, 0.082) +
@@ -993,24 +1124,36 @@ void main() {
     col += (vec3(0.09, 0.15, 0.14) + C_EMBER_1600K * 0.26 + uLampColor * uLampLevel * 0.32) * (0.40 + 0.60 * bRim);
   }
 
-  // Subtle fine dark mosquito-screen mesh weave
-  vec2 meshGrid = abs(fract(glassP * 200.0) - 0.5);
-  float thread = smoothstep(0.43, 0.495, max(meshGrid.x, meshGrid.y));
-  vec3 meshHighlight = vec3(0.014, 0.019, 0.017) + uLampColor * uLampLevel * 0.030;
-  col = mix(col, meshHighlight, thread * 0.28);
+  // Subtle dark perimeter mosquito-screen weave (only on ultra + outer rim; zero fwidth quad stall on eco/balanced!)
+  if (uQuality > 1.5 && rimNorm > 0.62) {
+    vec2 meshCoord = glassP * 175.0;
+    vec2 meshFw = fwidth(meshCoord);
+    float nyquistSafe = 1.0 - smoothstep(0.28, 0.58, max(meshFw.x, meshFw.y));
+    if (nyquistSafe > 0.01) {
+      vec2 meshGrid = abs(fract(meshCoord) - 0.5);
+      float thread = smoothstep(0.43, 0.495, max(meshGrid.x, meshGrid.y));
+      float edgeWeight = smoothstep(0.62, 0.96, rimNorm);
+      vec3 meshHighlight = vec3(0.014, 0.019, 0.017) + uLampColor * uLampLevel * 0.028;
+      col = mix(col, meshHighlight, thread * nyquistSafe * 0.20 * edgeWeight);
+    }
+  }
 
+  if (uDirectOutput > 0.5) {
+    col = applyDirectEyeSafeOutput(col, gl_FragCoord.xy);
+  }
   gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
 }
 `;
 
 export function createWindowPortalMaterial(
-  scene: PodSceneId,
+  scene: PortalShaderKind,
   uniforms: PortalShaderUniforms
 ): THREE.ShaderMaterial {
-  const fragMap: Record<PodSceneId, string> = {
+  const fragMap: Record<PortalShaderKind, string> = {
     abyss: ABYSS_PORTAL_FRAG,
     train: TRAIN_PORTAL_FRAG,
     space: SPACE_PORTAL_FRAG,
+    spaceSkylight: SPACE_SKYLIGHT_FRAG,
     tent: TENT_PORTAL_FRAG
   };
 

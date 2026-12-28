@@ -11,6 +11,366 @@
  */
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { GpuQualityTier } from '../../types';
+
+export interface StaticMeshPart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  matrix?: THREE.Matrix4;
+  position?: readonly [number, number, number] | THREE.Vector3;
+  rotation?: readonly [number, number, number] | THREE.Euler;
+  scale?: readonly [number, number, number] | THREE.Vector3 | number;
+  uvScale?: number | readonly [number, number];
+}
+
+export interface InstanceTransform {
+  position: readonly [number, number, number] | THREE.Vector3;
+  rotation?: readonly [number, number, number] | THREE.Euler;
+  quaternion?: THREE.Quaternion;
+  scale?: readonly [number, number, number] | THREE.Vector3 | number;
+}
+
+export interface SoftDetailSegments {
+  pillowSegs: number;
+  duvetSegs: number;
+  canopyU: number;
+  canopyV: number;
+  flangeSegs: number;
+}
+
+/**
+ * Reusable module-level math scratch objects so pod update loops and camera rig
+ * never trigger per-frame GC allocations.
+ */
+export const POD_SCRATCH = {
+  vec2: new THREE.Vector2(),
+  vec3a: new THREE.Vector3(),
+  vec3b: new THREE.Vector3(),
+  vec3c: new THREE.Vector3(),
+  mat4: new THREE.Matrix4(),
+  quat: new THREE.Quaternion(),
+  euler: new THREE.Euler(),
+  box3: new THREE.Box3(),
+  color: new THREE.Color()
+} as const;
+
+// Private scratch objects reserved exclusively for batching helpers below
+const _kitPos = new THREE.Vector3();
+const _kitQuat = new THREE.Quaternion();
+const _kitEuler = new THREE.Euler();
+const _kitScale = new THREE.Vector3();
+const _kitMat = new THREE.Matrix4();
+const _kitMatExtra = new THREE.Matrix4();
+
+export function getSoftDetailSegments(quality: GpuQualityTier = 'balanced'): SoftDetailSegments {
+  if (quality === 'eco') {
+    return { pillowSegs: 24, duvetSegs: 28, canopyU: 32, canopyV: 28, flangeSegs: 48 };
+  }
+  if (quality === 'ultra') {
+    return { pillowSegs: 56, duvetSegs: 64, canopyU: 56, canopyV: 48, flangeSegs: 72 };
+  }
+  return { pillowSegs: 36, duvetSegs: 44, canopyU: 44, canopyV: 36, flangeSegs: 64 };
+}
+
+/**
+ * Scales vertex UVs in-place on a BufferGeometry so multiple meshes can share a single
+ * non-cloned GPU texture atlas with per-part metric tiling density.
+ */
+export function scaleGeometryUVs(
+  geom: THREE.BufferGeometry,
+  scaleX: number,
+  scaleY = scaleX
+): THREE.BufferGeometry {
+  if (!geom.getAttribute('uv')) {
+    applyMetricBoxUVs(geom, 2.0);
+  }
+  const uv = geom.getAttribute('uv');
+  if (!uv) return geom;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * scaleX, uv.getY(i) * scaleY);
+  }
+  uv.needsUpdate = true;
+  return geom;
+}
+
+function toFloat32Attribute(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute {
+  const itemSize = attr.itemSize;
+  const count = attr.count;
+  if (!(attr instanceof THREE.InterleavedBufferAttribute) && attr.array instanceof Float32Array && !attr.normalized) {
+    return attr;
+  }
+  const arr = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    arr[i * itemSize] = attr.getX(i);
+    if (itemSize > 1) arr[i * itemSize + 1] = attr.getY(i);
+    if (itemSize > 2) arr[i * itemSize + 2] = attr.getZ(i);
+    if (itemSize > 3) arr[i * itemSize + 3] = attr.getW(i);
+  }
+  return new THREE.BufferAttribute(arr, itemSize);
+}
+
+function flipNonIndexedTriangleWinding(geom: THREE.BufferGeometry): void {
+  const pos = geom.getAttribute('position');
+  if (!pos) return;
+  const norm = geom.getAttribute('normal');
+  const uv = geom.getAttribute('uv');
+  const count = pos.count;
+
+  for (let i = 0; i + 2 < count; i += 3) {
+    const i1 = i + 1;
+    const i2 = i + 2;
+
+    const px = pos.getX(i1);
+    const py = pos.getY(i1);
+    const pz = pos.getZ(i1);
+    pos.setXYZ(i1, pos.getX(i2), pos.getY(i2), pos.getZ(i2));
+    pos.setXYZ(i2, px, py, pz);
+
+    if (norm) {
+      const nx = norm.getX(i1);
+      const ny = norm.getY(i1);
+      const nz = norm.getZ(i1);
+      norm.setXYZ(i1, norm.getX(i2), norm.getY(i2), norm.getZ(i2));
+      norm.setXYZ(i2, nx, ny, nz);
+    }
+
+    if (uv) {
+      const ux = uv.getX(i1);
+      const uy = uv.getY(i1);
+      uv.setXY(i1, uv.getX(i2), uv.getY(i2));
+      uv.setXY(i2, ux, uy);
+    }
+  }
+
+  pos.needsUpdate = true;
+  if (norm) norm.needsUpdate = true;
+  if (uv) uv.needsUpdate = true;
+}
+
+/**
+ * Normalizes any BufferGeometry for crash-proof Three.js r188 BufferGeometryUtils.mergeGeometries():
+ * - Converts indexed geometries to non-indexed (ExtrudeGeometry vs Cylinder/Sphere/Torus safety)
+ * - Strips non-canonical attributes (uv1, color, tangent) and de-interleaves to Float32BufferAttribute
+ * - Synthesizes missing normal / uv attributes
+ * - Bakes optional matrix and flips triangle winding whenever matrix.determinant() < 0
+ */
+export function normalizeGeometryForMerge(
+  geom: THREE.BufferGeometry,
+  matrix?: THREE.Matrix4
+): THREE.BufferGeometry {
+  const out = geom.index ? geom.toNonIndexed() : geom.clone();
+  out.clearGroups();
+  out.morphAttributes = {};
+  out.morphTargetsRelative = false;
+
+  for (const attrName of Object.keys(out.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      out.deleteAttribute(attrName);
+    }
+  }
+
+  const posAttr = out.getAttribute('position');
+  if (posAttr) {
+    out.setAttribute('position', toFloat32Attribute(posAttr));
+  }
+
+  if (!out.getAttribute('normal')) {
+    out.computeVertexNormals();
+  } else {
+    out.setAttribute('normal', toFloat32Attribute(out.getAttribute('normal')));
+  }
+
+  if (!out.getAttribute('uv')) {
+    applyMetricBoxUVs(out, 2.0);
+  } else {
+    out.setAttribute('uv', toFloat32Attribute(out.getAttribute('uv')));
+  }
+
+  if (matrix) {
+    out.applyMatrix4(matrix);
+    if (matrix.determinant() < 0) {
+      flipNonIndexedTriangleWinding(out);
+    }
+  }
+
+  return out;
+}
+
+function composePartMatrix(
+  part: {
+    matrix?: THREE.Matrix4;
+    position?: readonly [number, number, number] | THREE.Vector3;
+    rotation?: readonly [number, number, number] | THREE.Euler;
+    quaternion?: THREE.Quaternion;
+    scale?: readonly [number, number, number] | THREE.Vector3 | number;
+  },
+  target: THREE.Matrix4
+): boolean {
+  const hasPRS =
+    part.position !== undefined ||
+    part.rotation !== undefined ||
+    part.quaternion !== undefined ||
+    part.scale !== undefined;
+
+  if (!part.matrix && !hasPRS) {
+    target.identity();
+    return false;
+  }
+
+  if (hasPRS) {
+    if (part.position instanceof THREE.Vector3) {
+      _kitPos.copy(part.position);
+    } else if (part.position) {
+      _kitPos.set(part.position[0], part.position[1], part.position[2]);
+    } else {
+      _kitPos.set(0, 0, 0);
+    }
+
+    if (part.quaternion) {
+      _kitQuat.copy(part.quaternion);
+    } else if (part.rotation instanceof THREE.Euler) {
+      _kitQuat.setFromEuler(part.rotation);
+    } else if (part.rotation) {
+      _kitEuler.set(part.rotation[0], part.rotation[1], part.rotation[2]);
+      _kitQuat.setFromEuler(_kitEuler);
+    } else {
+      _kitQuat.identity();
+    }
+
+    if (typeof part.scale === 'number') {
+      _kitScale.set(part.scale, part.scale, part.scale);
+    } else if (part.scale instanceof THREE.Vector3) {
+      _kitScale.copy(part.scale);
+    } else if (part.scale) {
+      _kitScale.set(part.scale[0], part.scale[1], part.scale[2]);
+    } else {
+      _kitScale.set(1, 1, 1);
+    }
+
+    _kitMatExtra.compose(_kitPos, _kitQuat, _kitScale);
+    if (part.matrix) {
+      target.multiplyMatrices(_kitMatExtra, part.matrix);
+    } else {
+      target.copy(_kitMatExtra);
+    }
+    return true;
+  }
+
+  target.copy(part.matrix!);
+  return true;
+}
+
+/**
+ * Merges an array of static pod parts grouped by Material into 1 static Mesh per unique material.
+ * Normalizes attributes/indices safely and disposes input geometries by default.
+ */
+export function mergeStaticByMaterial(
+  parts: readonly StaticMeshPart[],
+  opts?: { namePrefix?: string; disposeInputs?: boolean }
+): THREE.Group {
+  const group = new THREE.Group();
+  const prefix = opts?.namePrefix ?? 'static-merged';
+  group.name = prefix;
+
+  const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const inputsToDispose = new Set<THREE.BufferGeometry>();
+
+  for (const part of parts) {
+    const hasTransform = composePartMatrix(part, _kitMat);
+    const normalized = normalizeGeometryForMerge(part.geometry, hasTransform ? _kitMat : undefined);
+    if (part.uvScale !== undefined) {
+      if (typeof part.uvScale === 'number') {
+        scaleGeometryUVs(normalized, part.uvScale, part.uvScale);
+      } else {
+        scaleGeometryUVs(normalized, part.uvScale[0], part.uvScale[1]);
+      }
+    }
+
+    let bucket = byMaterial.get(part.material);
+    if (!bucket) {
+      bucket = [];
+      byMaterial.set(part.material, bucket);
+    }
+    bucket.push(normalized);
+
+    if (opts?.disposeInputs !== false) {
+      inputsToDispose.add(part.geometry);
+    }
+  }
+
+  let idx = 0;
+  for (const [material, geoms] of byMaterial.entries()) {
+    if (geoms.length === 1) {
+      const single = geoms[0]!;
+      single.computeBoundingBox();
+      single.computeBoundingSphere();
+      const mesh = new THREE.Mesh(single, material);
+      mesh.name = `${prefix}-${idx++}`;
+      group.add(mesh);
+      continue;
+    }
+
+    const merged = mergeGeometries(geoms, false) as THREE.BufferGeometry | null;
+    if (merged) {
+      for (const g of geoms) g.dispose();
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+      const mesh = new THREE.Mesh(merged, material);
+      mesh.name = `${prefix}-${idx++}`;
+      group.add(mesh);
+    } else {
+      // Safe fallback if a custom attribute edge-case prevented merging
+      for (const g of geoms) {
+        g.computeBoundingBox();
+        g.computeBoundingSphere();
+        const mesh = new THREE.Mesh(g, material);
+        mesh.name = `${prefix}-fallback-${idx++}`;
+        group.add(mesh);
+      }
+    }
+  }
+
+  for (const g of inputsToDispose) {
+    g.dispose();
+  }
+
+  return group;
+}
+
+/**
+ * Builds a single-draw-call InstancedMesh for repeated craft hardware (bolts, rivets,
+ * louvres, tuft buttons, grommets, beads, LEDs) with zero temporary math allocations.
+ */
+export function buildInstancedDetail(
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  transforms: readonly InstanceTransform[],
+  opts?: { name?: string; frustumCulled?: boolean; colors?: readonly THREE.Color[] }
+): THREE.InstancedMesh {
+  const count = Math.max(0, transforms.length);
+  const inst = new THREE.InstancedMesh(geometry, material, count);
+  inst.name = opts?.name ?? 'instanced-detail';
+  inst.frustumCulled = opts?.frustumCulled ?? true;
+  inst.userData.isInstancedDetail = true;
+
+  for (let i = 0; i < count; i++) {
+    composePartMatrix(transforms[i]!, _kitMat);
+    inst.setMatrixAt(i, _kitMat);
+    const col = opts?.colors?.[i];
+    if (col) {
+      inst.setColorAt(i, col);
+    }
+  }
+
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) {
+    inst.instanceColor.needsUpdate = true;
+  }
+  inst.computeBoundingBox();
+  inst.computeBoundingSphere();
+  return inst;
+}
 
 export interface BevelOptions {
   bevelThickness?: number;
@@ -448,17 +808,17 @@ function evalRidgedFabricFolds(u: number, v: number, seed = 1.0): number {
 }
 
 /**
- * 64x64 Bicubic-subdivided plush pillow geometry with perimeter piping pinch,
+ * Bicubic-subdivided plush pillow geometry with perimeter piping pinch,
  * side-sleeper head depression, and 3-layer radiating ridged fabric creases.
  */
 export function createPlushPillowGeometry(
   width = 0.58,
   depth = 0.38,
   loft = 0.145,
-  segs = 64,
+  segs = 36,
   seed = 1.3
 ): THREE.BufferGeometry {
-  const n = Math.max(64, segs);
+  const n = Math.max(20, segs);
   const geom = new THREE.SphereGeometry(0.5, n, n);
   const pos = geom.getAttribute('position');
 
@@ -510,7 +870,7 @@ export function createPlushPillowGeometry(
 export type QuiltPattern = 'baffle' | 'diamond' | 'sleepingBag';
 
 /**
- * 64x64 Bicubic-subdivided quilted duvet / blanket / zero-G sleeping bag geometry
+ * Bicubic-subdivided quilted duvet / blanket / zero-G sleeping bag geometry
  * with natural mattress side-drape, curled foreground refuge fold, quilting channels,
  * and 3-layer ridged compression wrinkles.
  */
@@ -519,12 +879,12 @@ export function createQuiltedDuvetGeometry(
   length = 1.48,
   loft = 0.115,
   pattern: QuiltPattern = 'baffle',
-  segsX = 64,
-  segsZ = 64,
+  segsX = 44,
+  segsZ = 44,
   seed = 2.7
 ): THREE.BufferGeometry {
-  const nx = Math.max(64, segsX);
-  const nz = Math.max(64, segsZ);
+  const nx = Math.max(20, segsX);
+  const nz = Math.max(20, segsZ);
 
   const vertCount = (nx + 1) * (nz + 1);
   const positions = new Float32Array(vertCount * 3);
@@ -612,7 +972,7 @@ export function createQuiltedDuvetGeometry(
 
 /**
  * Dual-slope catenary-sagging canvas tent interior canopy (left & right pitched slopes + low side walls).
- * Stores rest positions in userData.restPositions so forestTent can apply deterministic +/-2.5mm periodic breeze.
+ * Animated on the GPU via vertex breeze shader (zero CPU vertex upload or shadow buffer!).
  */
 export function createCatenaryTentCanopyGeometry(
   halfSpan = 1.18,
@@ -620,11 +980,11 @@ export function createCatenaryTentCanopyGeometry(
   ridgeY = 1.38,
   eaveY = 0.34,
   sagDepth = 0.058,
-  segU = 56,
-  segV = 48
+  segU = 44,
+  segV = 36
 ): THREE.BufferGeometry {
-  const nu = Math.max(32, segU);
-  const nv = Math.max(32, segV);
+  const nu = Math.max(24, segU);
+  const nv = Math.max(24, segV);
   const vertCount = (nu + 1) * (nv + 1);
   const positions = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
@@ -693,7 +1053,6 @@ export function createCatenaryTentCanopyGeometry(
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
-  geom.userData.restPositions = new Float32Array(positions);
   return geom;
 }
 
@@ -951,4 +1310,118 @@ export function createBedsideClockGroup(
 
   group.add(tiltGroup);
   return { group, screenMesh };
+}
+
+/**
+ * Smooth curved tube/elbow geometry along control points (hydraulic pipes, EVA grab handles,
+ * luggage rack brackets, curved laminated tent arch ribs).
+ */
+export function createChamferedTubeElbowGeometry(
+  points: readonly THREE.Vector3[],
+  radius: number,
+  tubularSegments = 24,
+  radialSegments = 12
+): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3(points.map((p) => p.clone()));
+  const geom = new THREE.TubeGeometry(curve, Math.max(8, tubularSegments), radius, Math.max(8, radialSegments), false);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Multi-step optical baffle / recessed window tunnel built by merging stepped beveled structural ribs.
+ */
+export function createSteppedBaffleRingGeometry(
+  kind: 'circle' | 'octagon' | 'roundRect',
+  innerWidth: number,
+  innerHeight: number,
+  outerThickness: number,
+  totalDepth: number,
+  steps = 3
+): THREE.BufferGeometry {
+  const safeSteps = Math.max(1, Math.min(4, Math.round(steps)));
+  const stepDepth = totalDepth / safeSteps;
+  const geoms: THREE.BufferGeometry[] = [];
+
+  for (let i = 0; i < safeSteps; i++) {
+    const t = safeSteps === 1 ? 0 : i / (safeSteps - 1);
+    const inset = outerThickness * 0.28 * t;
+    const w = innerWidth + inset * 2;
+    const h = innerHeight + inset * 2;
+    const thick = Math.max(0.014, outerThickness - inset);
+    const ring = createStructuralRibRing(kind, w, h, thick, stepDepth * 1.04, Math.min(0.007, stepDepth * 0.16));
+    const zOff = -totalDepth * 0.5 + stepDepth * (i + 0.5);
+    ring.translate(0, 0, zOff);
+    geoms.push(normalizeGeometryForMerge(ring));
+    ring.dispose();
+  }
+
+  if (geoms.length === 1) return geoms[0]!;
+  const merged = mergeGeometries(geoms, false) as THREE.BufferGeometry | null;
+  if (merged) {
+    for (const g of geoms) g.dispose();
+    return merged;
+  }
+  return geoms[0]!;
+}
+
+/**
+ * Tactile fluted / knurled rotary knob or barometer bezel (clean closed cylinder with chamfered crown).
+ */
+export function createKnurledKnobGeometry(
+  radius = 0.022,
+  height = 0.018,
+  ridges = 24
+): THREE.BufferGeometry {
+  const radialSegs = Math.max(16, ridges * 2);
+  const geom = new THREE.CylinderGeometry(radius * 0.94, radius, height, radialSegs, 3);
+  const pos = geom.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r > radius * 0.65 && Math.abs(y) < height * 0.42) {
+      const ang = Math.atan2(z, x);
+      const flute = 1.0 + 0.032 * Math.cos(ang * ridges);
+      pos.setX(i, x * flute);
+      pos.setZ(i, z * flute);
+    }
+  }
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Low-poly chamfered brass grommet / fastener ring ready for InstancedMesh batching.
+ */
+export function createGrommetRingGeometry(
+  outerRadius = 0.011,
+  tubeRadius = 0.0028
+): THREE.BufferGeometry {
+  const geom = new THREE.TorusGeometry(outerRadius, tubeRadius, 8, 16);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Single angled chamfered ventilation louvre blade ready for InstancedMesh batching.
+ */
+export function createLouverBladeGeometry(
+  width = 0.16,
+  height = 0.018,
+  thickness = 0.005,
+  tiltRad = 0.42
+): THREE.BufferGeometry {
+  const geom = createBeveledPanel(width, height, thickness, 0.0025, {
+    bevelThickness: 0.0014,
+    bevelSize: 0.0012,
+    bevelSegments: 2,
+    curveSegments: 6,
+    uvScale: 4.0
+  });
+  if (Math.abs(tiltRad) > 1e-4) {
+    geom.rotateX(tiltRad);
+  }
+  return geom;
 }

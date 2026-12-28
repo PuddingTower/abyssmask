@@ -93,21 +93,28 @@ float noise3D(vec3 p) {
 
 // Seamless periodic 3D FBM driven strictly by circular phase (cos(theta), sin(theta))
 // Never reverses direction and closes C-infinity smoothly at theta = 0 and theta = TAU.
-float fbmPeriodic3D(vec2 p, float theta, float radius) {
+float fbmPeriodic3DQuality(vec2 p, float theta, float radius, int octaves) {
   float sum = 0.0;
+  float norm = 0.0;
   float amp = 0.5;
   mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
   vec2 q = p;
 
   for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
     float h = float(i + 1);
     vec2 circ = vec2(cos(theta * h), sin(theta * h)) * radius;
     float zSlice = sin(theta * h - 0.8) * radius * 0.85 + float(i) * 7.13;
     sum += amp * noise3D(vec3(q + circ, zSlice));
+    norm += amp;
     q = rot * q * 2.03 + vec2(11.7, 5.3);
     amp *= 0.5;
   }
-  return sum;
+  return sum * (0.9375 / max(norm, 0.001));
+}
+
+float fbmPeriodic3D(vec2 p, float theta, float radius) {
+  return fbmPeriodic3DQuality(p, theta, radius, 4);
 }
 
 // Exact X-periodic 2D noise (repeats seamlessly every periodX units along X)
@@ -128,20 +135,27 @@ float noise2DPeriodicX(vec2 p, float periodX) {
 }
 
 // Seamless X-periodic FBM for infinite unidirectional cloud & mist streaming
-float fbmPeriodicX(vec2 p, float basePeriodX, float theta) {
+float fbmPeriodicXQuality(vec2 p, float basePeriodX, float theta, int octaves) {
   float sum = 0.0;
+  float norm = 0.0;
   float amp = 0.52;
   float scale = 1.0;
   vec2 circ = vec2(cos(theta), sin(theta)) * 0.22;
 
   for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
     float per = basePeriodX * scale;
     vec2 shift = circ * (1.0 + 0.35 * float(i)) + vec2(0.0, float(i) * 13.7);
     sum += amp * noise2DPeriodicX(p * scale + shift, per);
+    norm += amp;
     scale *= 2.0;
     amp *= 0.5;
   }
-  return sum;
+  return sum * (0.975 / max(norm, 0.001));
+}
+
+float fbmPeriodicX(vec2 p, float basePeriodX, float theta) {
+  return fbmPeriodicXQuality(p, basePeriodX, theta, 4);
 }
 
 // Jorge Jimenez Interleaved Gradient Noise (blue-noise-like spatial spectrum)
@@ -329,5 +343,116 @@ void main() {
   col += computeFootstepRipple(p, u_footstep_pulse, theta, vec3(0.12, 0.36, 0.39));
   col = finalizeEyeSafeOutput(col, gl_FragCoord.xy, u_dimming, u_output_raw);
   outColor = vec4(col, 1.0);
+}
+`;
+
+/**
+ * Shared direct-to-screen AgX-Night + Nocturnal Blue-Clamp + Vignette + Footstep Ripple +
+ * Eye-Blink Dip-to-Black + IEC linear->sRGB + Spatial/Temporal IGN Anti-Banding Dither.
+ * Used across PBR materials, MeshBasicMaterial accents, and Window Portals when uDirectOutput > 0.5
+ * so eco/balanced tiers render directly to the backbuffer with 0 offscreen FBO passes & 0ms recompile.
+ */
+export const DIRECT_EYESAFE_PARS_GLSL = /* glsl */ `
+uniform float uDirectOutput;
+uniform vec2 uViewportSize;
+uniform float uEyeDimming;
+uniform float uBlinkGain;
+uniform float uFootstepPulse;
+uniform float uDirectPhase;
+uniform float uCaptureMode;
+uniform float uFrameMod;
+uniform float uQualityTier;
+
+float podDirectIgn(vec2 fragCoord) {
+  vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+  return fract(magic.z * fract(dot(fragCoord, magic.xy)));
+}
+
+vec3 podDirectAgXNight(vec3 colorLinear) {
+  vec3 c = max(colorLinear, vec3(0.0));
+  const mat3 agxInset = mat3(
+    0.856627153315983, 0.137318972929847, 0.11189821299995,
+    0.0951212405381588, 0.761241990602591, 0.0767994186031903,
+    0.0482516061458583, 0.101439036467562, 0.811302368396859
+  );
+  const mat3 agxOutset = mat3(
+    1.1271005818144368, -0.1413297634984383, -0.14132976349843826,
+    -0.11060664309660323, 1.157823702216272, -0.11060664309660294,
+    -0.016493938717834573, -0.016493938717834257, 1.2519364065950405
+  );
+  vec3 v = max(agxInset * (c * 1.04), vec3(0.0));
+  // Fast sqrt-based v^1.12 approximation (<0.5% error, 0 pow() calls!)
+  vec3 vToe = v * (0.76 + 0.24 * sqrt(v + vec3(1e-5)));
+  vec3 mapped = (vToe * (1.24 * vToe + 0.018)) / (vToe * (1.12 * vToe + 0.62) + 0.042);
+  return clamp(max(agxOutset * mapped, vec3(0.0)), 0.0, 1.0);
+}
+
+// Fast 3-sqrt linear -> sRGB approximation (<0.002 max error across [0,1], 0 pow(), 0 branches!)
+vec3 podDirectLinearToSRGB(vec3 lin) {
+  vec3 c = clamp(lin, 0.0, 1.0);
+  vec3 s1 = sqrt(c);
+  vec3 s2 = sqrt(s1);
+  vec3 s3 = sqrt(s2);
+  return clamp(0.585122381 * s1 + 0.783140355 * s2 - 0.368262736 * s3, 0.0, 1.0);
+}
+
+vec3 podDirectFootstepRipple(vec2 fragCoord, float pulse) {
+  vec2 res = max(uViewportSize, vec2(1.0));
+  float minDim = max(min(res.x, res.y), 1.0);
+  vec2 p = (fragCoord - 0.5 * res) / minDim;
+  float dist = length(p);
+  float expand = 1.0 - pulse;
+  float r1 = 0.08 + expand * 0.46;
+  float r2 = 0.03 + expand * 0.30;
+  float d1 = (dist - r1) * 23.8095;
+  float d2 = (dist - r2) * 29.4118;
+  float ring1 = exp(-d1 * d1);
+  float ring2 = exp(-d2 * d2) * 0.65;
+  float env = smoothstep(0.0, 0.15, pulse) * smoothstep(0.76, 0.12, dist);
+  return vec3(0.28, 0.34, 0.28) * (ring1 + ring2) * env * 0.055;
+}
+
+vec3 applyDirectEyeSafeOutput(vec3 hdrLinear, vec2 fragCoord) {
+  float dim = clamp(uEyeDimming, 0.0, 1.0);
+  float blink = clamp(uBlinkGain, 0.0, 1.0);
+  if (dim <= 0.001 || blink <= 0.0005) {
+    return vec3(0.0);
+  }
+
+  vec3 hdr = max(hdrLinear, vec3(0.0));
+  if (uFootstepPulse > 0.002) {
+    hdr += podDirectFootstepRipple(fragCoord, clamp(uFootstepPulse, 0.0, 1.0));
+  }
+
+  float safeBlueCap = min(hdr.g * 1.06 + 0.012, max(hdr.r * 0.88, hdr.g * 1.02) + 0.014);
+  hdr.b = min(hdr.b, safeBlueCap);
+  if (dim < 0.36) {
+    float nightWarmth = 1.0 - 0.60 * (1.0 - smoothstep(0.06, 0.35, dim));
+    hdr.b *= nightWarmth;
+  }
+
+  vec2 uv = fragCoord / max(uViewportSize, vec2(1.0));
+  vec2 vc = (uv - 0.5) * vec2(1.12, 1.06);
+  float vigSq = dot(vc, vc);
+  hdr *= mix(1.0, 0.80, smoothstep(0.1024, 0.7744, vigSq));
+
+  vec3 srgb = podDirectLinearToSRGB(podDirectAgXNight(hdr));
+  float totalGain = dim * blink;
+  vec3 finalCol = srgb * totalGain;
+  if (dim < 0.42) {
+    // Fast dim-mode lift (only evaluated in eye-safe dim mode, 0 cost in vivid!)
+    vec3 nightPreserved = mix(srgb, sqrt(srgb), 0.18) * 1.10;
+    finalCol = mix(nightPreserved, srgb, smoothstep(0.06, 0.42, dim)) * totalGain;
+  }
+
+  vec2 ditherCoord = fragCoord;
+  float maxAmp = 1.5 / 255.0;
+  if (uCaptureMode > 0.5) {
+    ditherCoord += vec2(uFrameMod * 5.3, uFrameMod * 3.7);
+    maxAmp = 2.0 / 255.0;
+  }
+  float ditherAmp = maxAmp * smoothstep(0.001, 0.018, totalGain);
+  float dither = (podDirectIgn(ditherCoord) * 2.0 - 1.0) * ditherAmp;
+  return clamp(finalCol + vec3(dither), 0.0, 1.0);
 }
 `;

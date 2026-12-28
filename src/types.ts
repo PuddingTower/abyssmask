@@ -12,6 +12,67 @@ export function normalizeSceneId(id: SceneId): PodSceneId {
 
 export type VisualRenderMode = '3d' | 'shader25d';
 
+export type GpuQualityTier = 'eco' | 'balanced' | 'ultra';
+
+export const DEFAULT_GPU_QUALITY: GpuQualityTier = 'balanced';
+
+export type RoomSwitchKey = 'lamp' | 'curtain' | 'weather' | 'clock';
+
+export type CameraPresetId = 'hero' | 'portal' | 'craft' | 'canopy';
+
+export interface CameraPresetMeta {
+  id: CameraPresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export interface HotspotHoverState {
+  key: RoomSwitchKey;
+  label: string;
+  actionHint: string;
+  valueText: string;
+  screenX: number;
+  screenY: number;
+  dragAxis: 'vertical' | 'horizontal' | null;
+  isDragging: boolean;
+}
+
+export interface HotspotClickFeedback {
+  key: RoomSwitchKey;
+  label: string;
+  screenX: number;
+  screenY: number;
+  timestampMs: number;
+}
+
+export interface ProjectedHotspotPin {
+  key: RoomSwitchKey;
+  label: string;
+  valueText: string;
+  screenX: number;
+  screenY: number;
+  visible: boolean;
+}
+
+export interface GpuTelemetrySnapshot {
+  mode: VisualRenderMode;
+  gpuQuality: GpuQualityTier;
+  podId: PodSceneId;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  fps: number;
+  targetFps: number;
+  dpr: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  postPasses: number;
+  frameTimeMs: number;
+}
+
 export type NatureTrackId =
   | 'rain-tent'
   | 'rain-window'
@@ -295,6 +356,8 @@ export interface VisualControlState {
   cameraPitchDeg?: number;
   footstepImpulseSec?: number;
   captureMode?: boolean;
+  gpuQuality?: GpuQualityTier;
+  cameraPresetId?: CameraPresetId;
 }
 
 export interface SleepVisualCompilerLog {
@@ -306,6 +369,22 @@ export interface SleepVisualCompilerLog {
   mode?: VisualRenderMode;
 }
 
+export interface VisualEngineApi {
+  setState: (partial: Partial<VisualControlState>) => void;
+  setRoomProps: (partial: Partial<RoomPropsState>) => void;
+  getCompilerLog: () => SleepVisualCompilerLog;
+  setGpuQuality?: (tier: GpuQualityTier) => void;
+  getGpuQuality?: () => GpuQualityTier;
+  setCameraPreset?: (presetId: CameraPresetId, immediate?: boolean) => void;
+  cycleCameraPreset?: () => CameraPresetId | null;
+  resetCameraView?: (immediate?: boolean) => void;
+  focusHotspot?: (key: RoomSwitchKey) => boolean;
+  getActivePodPresets?: () => readonly CameraPresetMeta[];
+  getProjectedHotspots?: () => readonly ProjectedHotspotPin[];
+  getTelemetry?: () => GpuTelemetrySnapshot;
+  dispose: () => void;
+}
+
 export interface SleepVisualDebugBridge {
   seekFrame: (frameIdx: number, fps?: number, loopDurationSec?: number) => void;
   setSeekLock: (locked: boolean) => void;
@@ -315,6 +394,11 @@ export interface SleepVisualDebugBridge {
   setState: (partial: Partial<VisualControlState>) => void;
   setRoomProps: (partial: Partial<RoomPropsState>) => void;
   getCompilerLog: () => SleepVisualCompilerLog;
+  setGpuQuality?: (tier: GpuQualityTier) => void;
+  setCameraPreset?: (presetId: CameraPresetId, immediate?: boolean) => void;
+  resetCamera?: (immediate?: boolean) => void;
+  getTelemetry?: () => GpuTelemetrySnapshot;
+  getCameraPresets?: () => readonly CameraPresetMeta[];
 }
 
 export interface SceneMeta {

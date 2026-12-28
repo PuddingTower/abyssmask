@@ -201,6 +201,7 @@ export class EyeSafePostPipeline {
   private bloomTarget: THREE.WebGLRenderTarget | null = null;
   private currentWidth = 0;
   private currentHeight = 0;
+  private lastPostPasses = 0;
 
   private readonly quadScene: THREE.Scene;
   private readonly quadCamera: THREE.OrthographicCamera;
@@ -257,6 +258,14 @@ export class EyeSafePostPipeline {
 
   public isUsingHalfFloat(): boolean {
     return this.supportsHalfFloatTarget;
+  }
+
+  public hasAllocatedTargets(): boolean {
+    return this.hdrTarget !== null || this.bloomTarget !== null;
+  }
+
+  public getLastPassCount(): number {
+    return this.lastPostPasses;
   }
 
   private probeHalfFloatRenderTarget(): boolean {
@@ -333,7 +342,7 @@ export class EyeSafePostPipeline {
   }
 
   /**
-   * Actively releases HDR & Micro-Bloom offscreen FBOs during OLED blackout (Fixes MAJOR-2).
+   * Actively releases HDR & Micro-Bloom offscreen FBOs during OLED blackout or direct-to-screen eco/balanced mode.
    */
   public releaseTargets(): void {
     if (this.hdrTarget) {
@@ -344,8 +353,12 @@ export class EyeSafePostPipeline {
       this.bloomTarget.dispose();
       this.bloomTarget = null;
     }
+    this.bloomMat.uniforms.uHdrTex!.value = null;
+    this.compositeMat.uniforms.uHdrTex!.value = null;
+    this.compositeMat.uniforms.uBloomTex!.value = null;
     this.currentWidth = 0;
     this.currentHeight = 0;
+    this.lastPostPasses = 0;
   }
 
   public render(params: {
@@ -359,7 +372,7 @@ export class EyeSafePostPipeline {
     phase: number;
     captureMode: boolean;
     frameIndex: number;
-  }): void {
+  }): number {
     const {
       scene,
       camera,
@@ -373,11 +386,14 @@ export class EyeSafePostPipeline {
       frameIndex
     } = params;
 
-    // Micro-Bloom disabled in dim mode (dimming <= 0.25) to save Tandem OLED / M5 GPU power
+    // Micro-Bloom disabled in dim mode (dimming <= 0.25) to save Tandem OLED / GPU power
     const useBloom = dimming > 0.25;
     this.ensureTargets(width, height, useBloom);
 
-    if (!this.hdrTarget) return;
+    if (!this.hdrTarget) {
+      this.lastPostPasses = 0;
+      return 0;
+    }
 
     // Pass 1: Render 3D Sleep Pod + 3D Window Portal into linear HDR RGBA16F FBO
     this.renderer.setRenderTarget(this.hdrTarget);
@@ -386,7 +402,8 @@ export class EyeSafePostPipeline {
     this.renderer.render(scene, camera);
 
     // Pass 2: Quarter-resolution warm high-threshold Micro-Bloom (vivid mode only)
-    if (useBloom && this.bloomTarget) {
+    const bloomActive = useBloom && this.bloomTarget !== null;
+    if (bloomActive && this.bloomTarget) {
       this.bloomMat.uniforms.uHdrTex!.value = this.hdrTarget.texture;
       this.bloomMat.uniforms.uTexelSize!.value.set(1 / this.currentWidth, 1 / this.currentHeight);
       this.quadMesh.material = this.bloomMat;
@@ -401,7 +418,7 @@ export class EyeSafePostPipeline {
 
     this.compositeMat.uniforms.uHdrTex!.value = this.hdrTarget.texture;
     this.compositeMat.uniforms.uBloomTex!.value =
-      useBloom && this.bloomTarget ? this.bloomTarget.texture : this.hdrTarget.texture;
+      bloomActive && this.bloomTarget ? this.bloomTarget.texture : this.hdrTarget.texture;
     this.compositeMat.uniforms.uResolution!.value.set(this.currentWidth, this.currentHeight);
     if (this.bloomTarget) {
       this.compositeMat.uniforms.uBloomTexel!.value.set(
@@ -409,7 +426,7 @@ export class EyeSafePostPipeline {
         1 / this.bloomTarget.height
       );
     }
-    this.compositeMat.uniforms.uBloomEnabled!.value = useBloom && this.bloomTarget ? 1.0 : 0.0;
+    this.compositeMat.uniforms.uBloomEnabled!.value = bloomActive ? 1.0 : 0.0;
     this.compositeMat.uniforms.uDimming!.value = dimming;
     this.compositeMat.uniforms.uBlinkGain!.value = blinkGain;
     this.compositeMat.uniforms.uFootstepPulse!.value = footstepPulse;
@@ -420,6 +437,9 @@ export class EyeSafePostPipeline {
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCamera);
+
+    this.lastPostPasses = bloomActive ? 2 : 1;
+    return this.lastPostPasses;
   }
 
   public dispose(): void {
